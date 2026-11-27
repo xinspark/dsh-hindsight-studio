@@ -2739,3 +2739,33 @@ docs 四道门 → `npm pack --dry-run` → `npm publish --provenance`，走 OID
 
 六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）。本次没有改 Host / Client 逻辑，
 因此**不需要重启实例**，只有 npm 与 GitHub 侧是新增的。
+## 0.8.92 — 首发收尾（走通可信发布）
+
+0.8.91 是首发，0.8.92 只做「让发版不再需要任何 token」这件事与两处文档修正。
+
+### 发布链路 · 从长期 token 换成 OIDC
+
+首发那一步绕不开一次凭据直发：npm 不允许给尚不存在的包配置 trusted publisher，包设置页在包不存在时
+根本不存在。0.8.91 用一次性 granular token 发布后立即删除，随后在包设置页建立信任连接
+（`xinspark` / `dsh-hindsight-studio` / `publish.yml`，只勾 Allow npm publish 与 Allow npm dist-tag），
+本版本由 tag 触发 `publish.yml` 经 OIDC 发出，**全程零 token**。
+
+一次实测到的坑：可信发布配置**新建后必须在 2 天内完成首次成功发布**才算绑定，否则过期作废。
+页面会写明截止时间（本机为 `Nov 29, 2026, 9:56 PM UTC`）。所以配完之后要立刻切一版真实发布，
+不要把「配置好了」当成「以后都能用」。
+
+另一次实测到的坑：`v0.8.91` 这个 tag 指向的提交早于「已发布就跳过」的那个判断，于是它在发版阶段
+直接 `npm publish` 并拿到 `ENEEDAUTH`。**tag 打在哪一个提交上是有行为的**，不只是标记。
+
+### 文档 · 安装命令里不再写死版本号
+
+`dsh plugin add github:XinSpark/dsh-hindsight-studio#v0.8.92` 这类写法每发一版就得改一次，
+改成 `#v<version>` 占位并说明「换成要装的版本」。npm 那条命令本来就不需要版本。
+
+### 判据
+
+`check-consistency` 第 6 条在本轮真的红过一次：我把 MAINTAINING 的状态块写成「0.8.91 首发、0.8.92 起…」，
+状态块里出现两个版本号，门直接报 `names several versions (0.8.91, 0.8.92); the gate cannot tell which
+is the plugin's`。改成单版本号后转绿——这条规则不是装饰，它抓住的正是我这一轮为了写清楚而引入的歧义。
+
+六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）。没有改 Host / Client 代码，不需要重启实例。

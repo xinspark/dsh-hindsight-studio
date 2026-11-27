@@ -86,7 +86,7 @@ npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.c
 
 ## 7. 当前状态（事实）
 
-- 0.8.91 **已首发**：GitHub `xinspark/dsh-hindsight-studio` 打 `v0.8.91` tag，
+- 0.8.92 **已发布**：GitHub `xinspark/dsh-hindsight-studio` 打 tag，
   npm 同名包由 tag 触发的 `publish` 工作流经 OIDC 可信发布（不存 npm token，见 `## 4. 发版流程`）；
   首发之后每次发版都走同一条路：改代码 → 抬版本 → commit → tag → 推送；
 - 首发前的一次性门槛（已跨过）：npm 不允许为**尚不存在的包**配置可信发布，所以首个版本必须是

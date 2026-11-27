@@ -21,7 +21,7 @@
 给 DeepSeek Harness 里的本地记忆服务 [Hindsight](https://hindsight.vectorize.io/) 配一个控制台：
 **配置它、把它跑起来、看见它到底哪一层断了**，并且改配置不需要重启 DSH。
 
-> 状态：M0–M3 已完成，0.8.91 首次发布（npm 与 GitHub 同名包）。已有插件条目、四层状态卡（部署前置 / 操作队列 / 最近失败）、
+> 状态：M0–M3 已完成，0.8.92 已发布（npm 与 GitHub 同名包）。已有插件条目、四层状态卡（部署前置 / 操作队列 / 最近失败）、
 > 22 个字段的配置页、四步连通性测试、「应用到服务」（写 daemon 的 `.env` 并重启它）、密钥管理、
 > 带进度的服务启停与失败重试、侧边栏导航里的「记忆控制台」（未安装 / 未启动 / 运行中三态，
 > 地址每 8 秒复读并跟随实际端口），以及按参考插件重构的求星行。
@@ -45,9 +45,9 @@ Hindsight 的官方插件负责「记忆怎么组织」（retain / reflect / ing
 需要一个 DSH 安装（桌面壳 2.0.23-next、内核 0.2.2-rc.1 及以上）。
 
 ```powershell
-# 从 GitHub 安装（推荐锁定 tag；首发版本号 0.8.91）
-dsh plugin --profile desktop add github:XinSpark/dsh-hindsight-studio#v0.8.91
-# 或 npm（该版本号起可用）
+# 从 GitHub 安装（推荐锁定 tag，把 <version> 换成要装的版本）
+dsh plugin --profile desktop add github:XinSpark/dsh-hindsight-studio#v<version>
+# 或 npm
 dsh plugin --profile desktop add dsh-hindsight-studio
 
 # 从本地目录安装（开发）

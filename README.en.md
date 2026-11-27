@@ -29,7 +29,7 @@ A console for the local [Hindsight](https://hindsight.vectorize.io/) memory serv
 Harness: **configure it, bring it up, and see which layer is actually broken** — without restarting
 DSH for a configuration change.
 
-> Status: M0–M3 are done; 0.8.91 is the first published release (npm and GitHub). Shipped: the plugin row, the four-layer status
+> Status: M0–M3 are done; 0.8.92 is published (npm and GitHub). Shipped: the plugin row, the four-layer status
 > card (plugin / contract / service / data, plus prerequisites, the operation queue and recent
 > failures), a 22-field configuration page, the four-step connection test, Apply-to-service (writes the
 > daemon's `.env` and restarts it), secret management, service start/stop with progress and retry, the
@@ -57,9 +57,9 @@ It never writes the bank sections of `coding-agent.json`, and never hand-writes 
 A DSH installation is required (desktop shell 2.0.23-next, kernel 0.2.2-rc.1 or newer).
 
 ```powershell
-# From GitHub (pin the tag; 0.8.91 is the first release)
-dsh plugin --profile desktop add github:XinSpark/dsh-hindsight-studio#v0.8.91
-# Or npm (available from that version on)
+# From GitHub (pin a tag; replace <version> with the release you want)
+dsh plugin --profile desktop add github:XinSpark/dsh-hindsight-studio#v<version>
+# Or npm
 dsh plugin --profile desktop add dsh-hindsight-studio
 
 # From a local checkout (development)
