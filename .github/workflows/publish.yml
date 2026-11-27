@@ -36,18 +36,38 @@ jobs:
             exit 1
           fi
 
-      # The host-side gates need a real Windows DSH installation and run on the author's machine
-      # before the tag is pushed. These four are the ones that can run here, and they are the ones a
-      # release actually depends on: the package must be well formed, the Client half must render,
-      # the manifest/patch agreement must hold, and every document link must resolve.
+      # One version can never be published twice, and the first publish of a brand-new package cannot
+      # use OIDC at all (npm only lets you configure a trusted publisher on a package that already
+      # exists — see MAINTAINING.md). So a tag whose version is already on the registry is a *successful
+      # no-op* that says exactly that, instead of a red run that looks like a broken pipeline.
+      # It still fails on the things that matter: a mismatched tag, a broken gate, a failed dry run.
+      - name: The version is not on the registry yet
+        id: exists
+        run: |
+          version=$(node -p "require('./package.json').version")
+          code=$(curl -s -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/dsh-hindsight-studio/$version")
+          if [ "$code" = "200" ]; then
+            echo "dsh-hindsight-studio@$version is already published; nothing to do."
+            echo "published=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "dsh-hindsight-studio@$version is not published yet (registry answered $code)."
+            echo "published=no" >> "$GITHUB_OUTPUT"
+          fi
+
       - run: node tools/check-manifest.mjs
+        if: steps.exists.outputs.published == 'no'
 
       - run: node tools/check-client.mjs
+        if: steps.exists.outputs.published == 'no'
 
       - run: node tools/check-consistency.mjs
+        if: steps.exists.outputs.published == 'no'
 
       - run: node tools/check-docs.mjs
+        if: steps.exists.outputs.published == 'no'
 
       - run: npm pack --dry-run
+        if: steps.exists.outputs.published == 'no'
 
       - run: npm publish --access public --provenance --ignore-scripts --tag latest
+        if: steps.exists.outputs.published == 'no'
