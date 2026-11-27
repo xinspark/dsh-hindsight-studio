@@ -2754,6 +2754,13 @@ docs 四道门 → `npm pack --dry-run` → `npm publish --provenance`，走 OID
 页面会写明截止时间（本机为 `Nov 29, 2026, 9:56 PM UTC`）。所以配完之后要立刻切一版真实发布，
 不要把「配置好了」当成「以后都能用」。
 
+另一条：配置刚建成时状态是 `Pending validation`，首条 OIDC 发布成功后才会变 `Valid`——**Pending 不是失败**。
+
+产物核对（不是「工作流绿了就算」）：`registry.npmjs.org/dsh-hindsight-studio/0.8.92` 的 `_npmUser`
+是 `GitHub Actions`、带 `trustedPublisher.oidcConfigId`，`dist.attestations.provenance.predicateType`
+为 `https://slsa.dev/provenance/v1`，`dist-tags.latest` 指向 0.8.92；下载 tarball 核过 38 个文件、
+没有 `docs-private/` 与 `node_modules/`。
+
 另一次实测到的坑：`v0.8.91` 这个 tag 指向的提交早于「已发布就跳过」的那个判断，于是它在发版阶段
 直接 `npm publish` 并拿到 `ENEEDAUTH`。**tag 打在哪一个提交上是有行为的**，不只是标记。
 

@@ -57,6 +57,24 @@ npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.c
 首发那一次的具体做法与结果记在 `docs-private/`（不发包）；本节只留顺序约束与配置坐标。
 注意：新建的 trusted publisher 配置**必须在 2 天内完成首次成功发布**才生效，否则会过期作废。
 
+### 首发与可信发布的实测记录
+
+这三条都是 2026-11-28 首发时踩出来的，不是读文档得来的：
+
+1. **首个版本只能用凭据直发**。用了构建一次性的 granular token（read and write、All packages、
+   Bypass 2FA），`npm publish` 成功后在 npm 页面上立刻删除；随后在包设置页建立信任连接：
+   `xinspark` / `dsh-hindsight-studio` / `publish.yml`，Allowed actions 只勾 `Allow npm publish`
+   （`Allow npm dist-tag` 不勾——本仓库不发 dist-tag）。
+2. **`Status: Pending validation` 不是失败**。配置刚建成时页面显示待验证并给出截止时间
+   （本次是 `Nov 29, 2026, 9:56 PM UTC`）；首条经 OIDC 发出的版本成功后，它会变成 `Valid`。
+   所以「配好了」不等于「以后都能用」，配完必须立刻切一版真实发布来绑定。
+3. **tag 打在哪个提交上是有行为的**。首个 tag 指向的提交早于「已发布就跳过」这一步的判断，
+   于是它走到 `npm publish` 并拿到 `ENEEDAUTH`——工作流红的那一次不是配置错，是 tag 指错了提交。
+
+注册表上另外存在一个 `0.0.0-stage`（描述是 staged publishing 的临时占位，`stub: true`，
+作者 xinspark，时间戳紧挨首发）**来源未确认**；`dist-tags.latest` 指向 `0.8.92`，正常安装拿不到它。
+清掉它要一次带凭据的 `npm unpublish`，目前留着。
+
 ### 本机安装方式
 
 开发期用本地目录安装（`link:`）。本插件的 Host 半边**零包 import**，因此 `link:` 不会踩
@@ -86,14 +104,14 @@ npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.c
 
 ## 7. 当前状态（事实）
 
-- 0.8.92 **已发布**：GitHub `xinspark/dsh-hindsight-studio` 打 tag，
-  npm 同名包由 tag 触发的 `publish` 工作流经 OIDC 可信发布（不存 npm token，见 `## 4. 发版流程`）；
-  首发之后每次发版都走同一条路：改代码 → 抬版本 → commit → tag → 推送；
-- 首发前的一次性门槛（已跨过）：npm 不允许为**尚不存在的包**配置可信发布，所以首个版本必须是
-  一次带凭据的直接发布或占位包；本包用占位包跨过了这一步，此后 OIDC 才可用；
+- 0.8.92 **已发布**：GitHub `xinspark/dsh-hindsight-studio` 打 tag，npm 同名包由 tag 触发的
+  `publish` 工作流经 OIDC 可信发布（`_npmUser` 为 `GitHub Actions`，带 SLSA v1 provenance，
+  不存任何 npm token）；发一条新版本的路是：改代码 → 抬版本 → commit → 打 tag → 推送；
+- 首发是怎么跨过「npm 不给不存在的包配可信发布」这道门槛的、以及三条实测约束，写在
+  `## 4. 发版流程` 的末节，不在本节重复；
 - 里程碑：M0–M3 已完成（骨架 / 四层数据面与反代 / 配置与四步连通性测试 / 安装向导），M4 存储根迁移未做；
 - 实例分工：真实测试实例 `.dsh-inst-<B>`（本地目录安装 `link:` + `dsh.profile.bundles`），
-  开发实例 `.dsh-inst-<C>``（跑开发中的 DSH，不装本插件）；
+  开发实例 `.dsh-inst-<C>`（跑开发中的 DSH，不装本插件）；
 - **profile 会被出厂化清空**：`dependencies`、`dsh.profile.bundles`、`node_modules` 会一起消失，只剩
   patch 行，日志里表现为 `patch: entry "hindsight-studio" not found`。修法是把「依赖 + bundles」两条
   补回再重启，不要去重建 patch 行；
