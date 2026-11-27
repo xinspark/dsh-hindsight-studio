@@ -1,0 +1,13 @@
+# A Windows-first package whose files are written with LF endings: a clone (or a Windows checkout
+# with core.autocrlf=true) must not rewrite them into CRLF, because the gates compare exact bytes
+# and the Client bundle is served byte-for-byte.
+* text=auto eol=lf
+
+# Raster assets are never normalised: the heuristic above can guess wrong for small images,
+# and a normalised binary would be corrupted. (`*.svg` stays text — it is XML.)
+*.png -text
+*.jpg -text
+*.jpeg -text
+*.webp -text
+*.ico -text
+*.gif -text

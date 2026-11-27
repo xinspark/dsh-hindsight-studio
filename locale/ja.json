@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hindsight スタジオ",
+    "description": "ローカルの Hindsight メモリサービスを導入・設定し、実行状態を表示します。設定変更に DeepSeek Harness の再起動は不要です。"
+  }
+}

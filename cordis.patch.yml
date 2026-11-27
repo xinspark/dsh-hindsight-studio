@@ -1,0 +1,50 @@
+# One Host row. The row id and the module name differ on purpose: the Client half mounts on the
+# row whose module specifier equals the package name, while the row id is the shorter identifier
+# the `plugins.row.config` key is built from (`<package name>#<row id>`).
+#
+# `config` is the row's own document: `dsh-settings` projects it into the configuration form, so the
+# keys here must match the exported `Config` schema. Every field is volatile, which is why saving
+# this page restarts only the row (not DeepSeek Harness).
+- insert:
+    - id: hindsight-studio
+      name: dsh-hindsight-studio
+      config:
+        storage:
+          root: ''
+        model:
+          # No vendor preset: `preset` is a free-text label the daemon never receives, so shipping one
+          # advertised a vendor while `provider` / `baseUrl` / `model` were all still empty.
+          preset: ''
+          provider: openai
+          baseUrl: ''
+          model: ''
+          reasoningEffort: ''
+          strictSchema: false
+          jsonMode: true
+        embedding:
+          baseUrl: ''
+          model: ''
+          # 0 = the vendor-safe default (20). The field is a run parameter, not a tuning knob: vendors
+          # cap inputs per request and an oversized batch fails the whole call with 400.
+          batchSize: 0
+        rerank:
+          mode: native
+          baseUrl: ''
+          model: ''
+        # Where the upstream memory plugin records to: local (this daemon) | cloud | custom.
+        plugin:
+          target: local
+          url: ''
+        service:
+          autoStart: true
+          profile: dsh-hindsight
+          # The CLI's own default (index.js `DEFAULT_API_PORT`, and the field's placeholder). Shipping
+          # 9539 here made a fresh install announce one port while the daemon template bound 9077.
+          apiPort: 9077
+          # Empty = the CLI's own defaults: console = apiPort + 10000, control center = 7878.
+          uiPort: 0
+          controlPort: 0
+          # Empty = whatever the installed engine is (`attachUpstream` pins the value to the version
+          # actually on disk). A number shipped here pinned every fresh install to one release forever
+          # and re-pinned the engine after any later upgrade.
+          embedVersion: ''

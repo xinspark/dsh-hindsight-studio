@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hindsight studio",
+    "description": "Implanta e configura o serviço local de memória Hindsight e mostra seu estado de execução; uma alteração de configuração não exige reiniciar o DeepSeek Harness."
+  }
+}

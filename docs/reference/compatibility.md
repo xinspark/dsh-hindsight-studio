@@ -1,0 +1,40 @@
+# 版本兼容
+
+## 验证基线
+
+| 项 | 值 |
+| --- | --- |
+| 桌面壳 | `dsh-desktop-next 2.0.23-next` |
+| Harness 内核 | `@deepseek-ai/dsh 0.2.2-rc.3` |
+| 平台 | Windows x64 |
+| `engines.dsh` | `>=0.2.2-rc.1 <0.3.0-0` |
+
+`dsh.verifiedAgainst` 只写**实际跑过门与实机验收**的版本。尚未完成一次装机验收时该字段缺席，
+而不是写一个预期值。
+
+## `engines.dsh` 规则
+
+- 下界是首个包含本插件依赖的全部原生契约的版本（`plugins.row.config` 的 `form` 属性、
+  `WebRoute` 的 `kind`、`SubprocessSpawnSpec.argv`）；
+- 上界按**次版本**封顶（`<0.3.0-0`），不要绑到下一个补丁的预发布——补丁升级不应让插件失活；
+- 引擎不匹配时 Loader 会**静默跳过**该条目：插件列表里看得到包，但没有任何功能，也没有报错。
+
+## DSH 升级后的对账清单
+
+1. 记下新实例的桌面壳版本与内核版本；
+2. 跑三套离线门（manifest / client / docs）；
+3. 逐项核对 [原生契约](native-contracts.md) 里的符号是否仍然存在、签名是否变化：
+   - `plugins.row.config` 的 owner props 是否仍含 `form`；
+   - `plugins.detail.section` 的 owner props 是否仍只有 `subject`；
+   - `webServer.register` 的 `WebRoute` 是否仍是 `kind` + Node handler；
+   - `subprocess.spawn` 的 spec 字段名（`argv` / `cwd` / `stdio` / `graceMs`）；
+   - `ctx.sidebarRight` 的命令在无会话时仍是抛错而不是静默返回；
+4. 全绿后更新本文件基线表、`docs/reference/native-contracts.md` 与 `CHANGELOG.md`，
+   再把 `dsh.verifiedAgainst` 抬到新版本。
+
+## 不要做的事
+
+- 不要为了让门变绿而放宽断言：先判断上游契约是否真的变了，再决定改断言还是改实现；
+- 不要在 `engines.dsh` 上界写入具体补丁号（如 `<0.2.3-0`）——那会让每个补丁升级都要求重新发版；
+- 不要用 `link:` 安装来「快速验证」Host 半边是否可用：相对解析会让缺少父目录依赖的插件静默 inactive，
+  看到的是假故障。

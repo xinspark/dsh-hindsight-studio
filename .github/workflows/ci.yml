@@ -1,0 +1,48 @@
+name: ci
+
+# Every push / PR runs the gates that need no installed DSH: the manifest gate,
+# the Client half's render smoke test and the documentation link check.
+# Real-machine acceptance runs locally against an installed profile
+# (see MAINTAINING.md and docs/testing.md).
+
+on:
+  push:
+    # `main` is the published branch; `master` is what a fresh `git init` hands you, and a first push
+    # to it used to run nothing at all.
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  checks:
+    # The package is Windows-first (`documentsDir()` reads the registry, `SEP`, win32 branches), so a
+    # Linux-only leg never runs those code paths. Node 18 is the declared floor, hence one leg there.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22
+          - os: windows-latest
+            node: 22
+          - os: ubuntu-latest
+            node: 18
+    runs-on: ${{ matrix.os }}
+    # This job only reads the repository and runs Node: no scope beyond that is needed, and a queued
+    # run from an older push is worth cancelling rather than running to completion.
+    permissions:
+      contents: read
+    concurrency:
+      group: ci-${{ github.ref }}-${{ matrix.os }}-${{ matrix.node }}
+      cancel-in-progress: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # One entry point: `npm run check` is the same list `prepublishOnly` runs, so a gate added to
+      # `package.json` can never be silently missing here (that drift left two gates local-only for a day).
+      - name: Gates
+        run: npm run check

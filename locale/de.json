@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hindsight-Studio",
+    "description": "Richtet den lokalen Hindsight-Speicherdienst ein, konfiguriert ihn und zeigt seinen Laufzeitzustand; eine Konfigurationsänderung erfordert keinen Neustart von DeepSeek Harness."
+  }
+}

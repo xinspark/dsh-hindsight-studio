@@ -1,0 +1,80 @@
+{
+  "name": "dsh-hindsight-studio",
+  "version": "0.8.91",
+  "type": "module",
+  "description": "Deploys and configures the local Hindsight memory service and shows its runtime state, without restarting DeepSeek Harness for a configuration change.",
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0",
+    "node": ">=18.17.0"
+  },
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xinspark/dsh-hindsight-studio.git"
+  },
+  "homepage": "https://github.com/xinspark/dsh-hindsight-studio#readme",
+  "bugs": {
+    "url": "https://github.com/xinspark/dsh-hindsight-studio/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs/",
+    "README.md",
+    "README.en.md",
+    "MAINTAINING.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "tools/"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "hindsight",
+    "memory",
+    "windows"
+  ],
+  "scripts": {
+    "check": "node tools/check-manifest.mjs && node tools/check-client.mjs && node tools/check-service.mjs && node tools/check-consistency.mjs && node tools/check-row-writer.mjs && node tools/check-docs.mjs",
+    "check:service": "node tools/check-service.mjs",
+    "check:docs": "node tools/check-docs.mjs",
+    "check:manifest": "node tools/check-manifest.mjs",
+    "check:client": "node tools/check-client.mjs",
+    "check:consistency": "node tools/check-consistency.mjs",
+    "check:row-writer": "node tools/check-row-writer.mjs",
+    "prepublishOnly": "npm run check"
+  },
+  "dsh": {
+    "verifiedAgainst": "0.2.2-rc.3",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
+    }
+  }
+}

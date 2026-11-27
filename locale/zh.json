@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hindsight 工作台",
+    "description": "部署与配置本地 Hindsight 记忆服务，并展示其运行状态；改配置不需要重启 DeepSeek Harness。"
+  }
+}

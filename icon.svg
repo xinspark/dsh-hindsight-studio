@@ -1,0 +1,34 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hindsight studio">
+  <defs>
+    <linearGradient id="hsb-body" x1="11" y1="10" x2="25" y2="26" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3FA6E0"/>
+      <stop offset="1" stop-color="#1B7FB8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 主体按 1.4 倍围绕中心放大：外接盒从 20 单位扩到 28 单位，在 36 的画布上占 78%，
+       解决 20px 行尺寸下"看起来太小"的问题。stroke 同步收细到 1.45 保持视觉约 2.0。 -->
+  <g transform="translate(18 18) scale(1.4) translate(-18 -18)">
+    <!-- 四向短足：官方六触手的减化形态，末端各一珠（对应触手尖的小眼） -->
+    <g stroke="url(#hsb-body)" stroke-width="1.45" stroke-linecap="round">
+      <path d="M22.24 13.76L24.93 11.07"/>
+      <path d="M13.76 13.76L11.07 11.07"/>
+      <path d="M13.76 22.24L11.07 24.93"/>
+      <path d="M22.24 22.24L24.93 24.93"/>
+    </g>
+    <g fill="url(#hsb-body)">
+      <circle cx="26.2" cy="9.8" r="1.8"/>
+      <circle cx="9.8" cy="9.8" r="1.8"/>
+      <circle cx="9.8" cy="26.2" r="1.8"/>
+      <circle cx="26.2" cy="26.2" r="1.8"/>
+    </g>
+
+    <!-- 躯体：官方那只圆钝软体，收成一颗圆 -->
+    <circle cx="18" cy="18" r="6" fill="url(#hsb-body)"/>
+
+    <!-- 独眼：官方 mark 最可辨识的特征，保留 -->
+    <ellipse cx="18" cy="18" rx="3.2" ry="2.4" fill="#FFFFFF"/>
+    <circle cx="18" cy="18" r="1.25" fill="#0E5C8C"/>
+    <circle cx="17.55" cy="17.5" r="0.48" fill="#FFFFFF"/>
+  </g>
+</svg>
