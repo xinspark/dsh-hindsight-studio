@@ -29,7 +29,7 @@ A console for the local [Hindsight](https://hindsight.vectorize.io/) memory serv
 Harness: **configure it, bring it up, and see which layer is actually broken** — without restarting
 DSH for a configuration change.
 
-> Status: M0–M3 are done; 0.8.92 is published (npm and GitHub). Shipped: the plugin row, the four-layer status
+> Status: M0–M3 are done; 0.8.93 is published (npm and GitHub). Shipped: the plugin row, the four-layer status
 > card (plugin / contract / service / data, plus prerequisites, the operation queue and recent
 > failures), a 22-field configuration page, the four-step connection test, Apply-to-service (writes the
 > daemon's `.env` and restarts it), secret management, service start/stop with progress and retry, the

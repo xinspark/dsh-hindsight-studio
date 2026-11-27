@@ -1,6 +1,6 @@
 {
   "name": "dsh-hindsight-studio",
-  "version": "0.8.92",
+  "version": "0.8.93",
   "type": "module",
   "description": "Deploys and configures the local Hindsight memory service and shows its runtime state, without restarting DeepSeek Harness for a configuration change.",
   "engines": {
@@ -39,6 +39,7 @@
     "README.en.md",
     "MAINTAINING.md",
     "CONTRIBUTING.md",
+    ".editorconfig",
     "SECURITY.md",
     "CHANGELOG.md",
     "LICENSE",

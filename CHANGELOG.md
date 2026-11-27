@@ -2776,3 +2776,35 @@ docs 四道门 → `npm pack --dry-run` → `npm publish --provenance`，走 OID
 is the plugin's`。改成单版本号后转绿——这条规则不是装饰，它抓住的正是我这一轮为了写清楚而引入的歧义。
 
 六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）。没有改 Host / Client 代码，不需要重启实例。
+## 0.8.93 — 发布出去以后才发现的那类缺陷
+
+前一版发完，我把 registry 上的 tarball 拉下来解包、在包里跑门，才看见 `docs/README.md` 里
+`../docs-private/README.md` 是死链：目录在仓库里但不在 `files` 里，npm 用户点开什么都没有，
+而本地门全绿。
+
+### 为什么门没抓到
+
+`check-docs` 只问「这个文件在当前工作树里存在吗」。对**要发出去的文档**来说这是错的问题——
+它该问「这个文件会不会跟着包一起发出去」。两者在 `docs-private/` 这类只入库不发布的目录上分叉。
+
+### 修法
+
+1. `docs/README.md` 那两处改成行内代码（`docs-private/`），说明它只在仓库里、不随包发布；
+2. `check-docs` 新增一条规则：**包内发布的文档**不得链到 `files` 之外。判据来源直接读
+   `package.json` 的 `files`（含 `docs/` 这种整目录与 `locale/*.json` 这种通配），
+   而只入库不发布的文档仍按旧规则（在仓库里能找到就算过）——两类文件的读者不同，判据也不同；
+3. `CONTRIBUTING.md` 链了 `.editorconfig`，它是仓库约定文件、之前不在 `files` 里；这次把它加进包
+   （346 字节），让贡献者拿到包也能看到缩进与换行约定。
+
+### 变异验证（两次，第一次就打脸了）
+
+第一版规则写完，把 `[私有](../docs-private/README.md)` 塞回 `docs/README.md` —— **门没红**。
+原因是 `path.relative()` 在 Windows 上给的是 `docs\README.md`，与 `files` 里的 `/` 形状对不上，
+`shipsPath()` 对一切都返回 false，规则恒真。把两侧都归一化成 `/` 之后重跑：红了，报
+`docs\README.md: target is not in the published package ../docs-private/README.md`。
+反向验证也做了：往 `docs-private/README.md`（不发布的文件）里链仓库内的 `roadmap.md`，仍绿。
+
+### 判据
+
+六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）；包内 39 个文件（新增 `.editorconfig`）。
+没动 Host / Client 代码，不需要重启实例。

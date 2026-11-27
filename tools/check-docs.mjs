@@ -131,6 +131,23 @@ for (const name of ['README.md', 'README.en.md', 'CHANGELOG.md', 'MAINTAINING.md
   if (!fs.existsSync(path.join(ROOT, name))) errors.push(`${name}: the document named in this gate's scope is missing`)
 }
 
+// --- links that resolve here but not in the published package ----------------
+// `existsSync` answers "is this file in the working tree", and for a shipped document that is the wrong
+// question: `docs/README.md` linked to `../docs-private/README.md`, which is committed but excluded from
+// `files`, so every npm reader got a dead link while this gate stayed green. The rule is narrower than
+// "must be in `files`" on purpose — only *documents the package ships* are held to it, since a link from
+// a repository-only file may legitimately point at repository-only material.
+const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+const shipPatterns = (manifest.files ?? []).map((entry) => {
+  const clean = entry.replace(/^\.\//, '').replace(/\/$/, '')
+  // `docs/` ships the whole tree; `locale/*.json` and `icon.svg` are exact-or-glob entries.
+  return clean.includes('*')
+    ? new RegExp('^' + clean.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*') + '$')
+    : undefined
+}).map((pattern, index) => ({ pattern, clean: (manifest.files ?? [])[index].replace(/^\.\//, '').replace(/\/$/, '') }))
+const shipsPath = (relative) => shipPatterns.some(({ pattern, clean }) =>
+  pattern !== undefined ? pattern.test(relative) : relative === clean || relative.startsWith(clean + '/'))
+
 for (const file of files) {
   const raw = fs.readFileSync(file, 'utf8')
   // Brackets inside fenced blocks and inline code are not links — one stripper for both scans, so a `#`
@@ -176,6 +193,15 @@ for (const file of files) {
     if (!fs.existsSync(resolved)) {
       errors.push(`${rel}: target does not exist ${target}`)
       continue
+    }
+    // A shipped document must not send its reader to a path the package does not contain. Checked here
+    // rather than in `check-manifest` because only this gate knows which file the link came from.
+    // Both sides are normalised to forward slashes: `path.relative` yields `docs\README.md` on Windows,
+    // and comparing that against the `/`-shaped `files` entries made the rule silently true for every
+    // link — the mutation test below is what caught it.
+    const shippedSource = shipsPath(path.relative(ROOT, file).split(path.sep).join('/'))
+    if (shippedSource && !shipsPath(path.relative(ROOT, resolved).split(path.sep).join('/'))) {
+      errors.push(`${rel}: target is not in the published package ${target} (see package.json "files")`)
     }
     if (rawAnchor !== undefined && /\.md$/i.test(resolved)) {
       const anchor = decode(rawAnchor)

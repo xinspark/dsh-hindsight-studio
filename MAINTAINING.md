@@ -72,7 +72,7 @@ npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.c
    于是它走到 `npm publish` 并拿到 `ENEEDAUTH`——工作流红的那一次不是配置错，是 tag 指错了提交。
 
 注册表上另外存在一个 `0.0.0-stage`（描述是 staged publishing 的临时占位，`stub: true`，
-作者 xinspark，时间戳紧挨首发）**来源未确认**；`dist-tags.latest` 指向 `0.8.92`，正常安装拿不到它。
+作者 xinspark，时间戳紧挨首发）**来源未确认**；`dist-tags.latest` 指向真实版本，正常安装拿不到它。
 清掉它要一次带凭据的 `npm unpublish`，目前留着。
 
 ### 本机安装方式
@@ -104,7 +104,7 @@ npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.c
 
 ## 7. 当前状态（事实）
 
-- 0.8.92 **已发布**：GitHub `xinspark/dsh-hindsight-studio` 打 tag，npm 同名包由 tag 触发的
+- 0.8.93 **已发布**：GitHub `xinspark/dsh-hindsight-studio` 打 tag，npm 同名包由 tag 触发的
   `publish` 工作流经 OIDC 可信发布（`_npmUser` 为 `GitHub Actions`，带 SLSA v1 provenance，
   不存任何 npm token）；发一条新版本的路是：改代码 → 抬版本 → commit → 打 tag → 推送；
 - 首发是怎么跨过「npm 不给不存在的包配可信发布」这道门槛的、以及三条实测约束，写在

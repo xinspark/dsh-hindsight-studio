@@ -1,7 +1,7 @@
 # 文档导航
 
 > 面向使用者与贡献者的公开文档。维护者的作业手册在 [MAINTAINING.md](../MAINTAINING.md)，
-> 私有材料在 [docs-private/README.md](../docs-private/README.md)（只有入口 README 入库，其余内容留在本机）。
+> 私有材料在 `docs-private/`（只有入口 README 入库，其余内容留在本机，**不随 npm 包发布**）。
 
 ## 公开与私有的分工
 
@@ -12,7 +12,7 @@
 | 私有 | `docs-private/` | 仅入口 README | 维护者（计划、决策过程、本机环境） |
 
 规则：**公开文档只记已发生的事实**；面向未来的计划、未定稿的取舍、本机信息留在私有，
-结论稳定后按 [私有文档说明](../docs-private/README.md) 的升级路径提升为公开文档。
+结论稳定后按 `docs-private/README.md` 里的升级路径提升为公开文档（该文件只在仓库里，不在 npm 包里）。
 
 ## 我想先用起来
 
