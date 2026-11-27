@@ -2721,7 +2721,21 @@ npm 页面的「Repository」链接与 issue 入口由此可用，否则是空�
 README.md / README.en.md 的状态块与 MAINTAINING 的当前状态段同步改成 0.8.91 已发布。
 `check-consistency` 第 6 条会比对这三处与 `package.json` 的版本号，改成一处不动另一处会直接红。
 
+### 发布材料 · 公开文档不再暴露本机路径
+
+发布前扫了一遍：`docs/testing.md`、`docs/reference/native-contracts.md`、`docs/experience/` 与
+`MAINTAINING.md` 里散着本机盘符路径、用户名目录和实例目录名（属于维护者私有信息，硬规则第 2 条
+明确它不该进公开文档）。统一换成 `<root>` / `<home>` / `<checkout>` / `<launcher>` 与
+`.dsh-inst-<A>` 这类占位符，**事实与结论一个字没改**，只换标识。重扫结果：公开树里 0 处残留。
+
+### 发布材料 · `publish.yml`
+
+加一个 tag 触发的工作流：校验 tag 与 `package.json` 一致 → 跑 manifest / client / consistency /
+docs 四道门 → `npm pack --dry-run` → `npm publish --provenance`，走 OIDC 可信发布（`id-token: write`，
+不存任何 npm token）。service 与 row-writer 两道门在 CI 上不跑（首者需要真实 profile 形状，
+后者写 Windows 侧 YAML），它们仍在本地 `npm run check` 里。
+
 ### 判据
 
-六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）。本次没有改 Host / Client 代码，
+六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）。本次没有改 Host / Client 逻辑，
 因此**不需要重启实例**，只有 npm 与 GitHub 侧是新增的。

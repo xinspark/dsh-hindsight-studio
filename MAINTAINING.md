@@ -43,6 +43,20 @@ node tools/check-docs.mjs       # 公开文档与私有入口 README 的链接�
 7. 本机 profile 要吃新版本：本地目录安装（`link:`）时**重启 DSH**；本轮改动若动了
    `package.json` 的 `dsh.client`，也必须重启，因为客户端模块图在条目启动时重建。
 
+### 首发那一步为什么不能走 OIDC（已实测）
+
+npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.com/package/<name>/access`）上，
+包还不存在时那一页不存在，也就没有地方建立信任关系。用 OIDC 去发一个全新包会在 publish 那一步
+失败。这是 npm 侧已知的限制，不是本仓库的配置问题。
+
+所以首发顺序只能是这样：**先让包以任意方式存在于 registry** → 在包设置页加 trusted publisher
+（Organization/user `xinspark`、Repository `dsh-hindsight-studio`、Workflow filename `publish.yml`、
+勾选 Allow npm publish）→ 之后所有版本由 tag 触发 `publish.yml` 经 OIDC 发出，**不再需要任何
+长期 token**。
+
+首发那一次的具体做法与结果记在 `docs-private/`（不发包）；本节只留顺序约束与配置坐标。
+注意：新建的 trusted publisher 配置**必须在 2 天内完成首次成功发布**才生效，否则会过期作废。
+
 ### 本机安装方式
 
 开发期用本地目录安装（`link:`）。本插件的 Host 半边**零包 import**，因此 `link:` 不会踩
