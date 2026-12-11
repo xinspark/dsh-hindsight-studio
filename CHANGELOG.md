@@ -3063,3 +3063,44 @@ nodeIntegration:false / 禁用 dialog / 不转发 referrer），这些我们改�
 
 只改了 `client.js` 与门禁：**刷新页面即可**，不用重启实例。
 
+## 0.8.98 — 控制台在面板里反复闪：导航循环
+
+0.8.97 把控制台换成租借 webview 之后，面板里的内容在「空白」与「已加载」之间来回闪。原因不是渲染，
+是**导航循环**：
+
+```js
+element.addEventListener('dom-ready', loadConsole)   // ← dom-ready 在每一次导航之后都会触发
+loadConsole()                                        //   → loadURL → 导航完成 → dom-ready → 又 loadURL
+```
+
+`dom-ready` 不是"准备好了"一次性事件，而是每次导航结束都发。所以这段代码的含义是「加载完再加载一次，
+永远加载」。外壳自己的实现只加载"待加载的目标"，所以它没这个问题——我漏了这一层。
+
+### 修法（两道）
+
+1. **监听改一次性**：进入 `dom-ready` 先 `removeEventListener`，再导航；
+2. **导航前先问 guest 现在在哪**：`element.getURL()` 与目标同源同路径就不动。地址比较刻意只比
+   `host + pathname`——控制面内部把 `/dashboard` 改写成 `/en/dashboard`，按原字符串比会读成「还没到」，
+   于是又多导航一次、再一次，永远settle不下来。
+
+### 判据（变异验证）
+
+| 变异 | 门禁结果 |
+| --- | --- |
+| 删掉「导航前查 getURL」 | 红：`the guest is navigated without asking where it already is — a reload loop waits there` |
+| 删掉 handler 里的 `removeEventListener` | **仍然绿** —— 见下 |
+
+### 一条被我自己撤掉的门禁
+
+我本来还加了一条「`dom-ready` 监听必须一次性」的字符串检查。变异测试证明它是**假规则**：把 handler 里
+那行删掉，源码里还剩 effect 的清理行 `return () => element.removeEventListener(...)`，字符串照样匹配，
+门禁纹丝不动。按本项目的原则（不会失败的规则比没有更糟），把它删掉，改成一句注释说明：这条只能实机看。
+
+所以现在「一次性监听」是**未验证项**，与「按租约只加载一次」并列，都记在这里。
+
+六门全绿（22 schema 叶子、6 个可写路径、24 个 Host 码、19 篇文档）。
+
+### 生效
+
+只改 `client.js` 与门禁：**刷新页面即可**。
+

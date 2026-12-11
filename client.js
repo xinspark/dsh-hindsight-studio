@@ -3307,17 +3307,37 @@ window.__ModuleLoader__.load({
         const target = guest.lease + '@' + url
         if (guestLoaded.current === target) return
         guestLoaded.current = target
+        // Two addresses that only differ by a locale path are the same page: the control plane rewrites
+        // `/dashboard` to `/en/dashboard` internally, and comparing the raw strings made that read as "not
+        // there yet" — one more navigation, then one more, and the content never settled.
+        const sameAddress = (left, right) => {
+          try {
+            const a = new URL(left)
+            const b = new URL(right)
+            return a.host === b.host && a.pathname === b.pathname
+          } catch {
+            return false
+          }
+        }
         const loadConsole = () => {
           if (typeof element.loadURL !== 'function') return
           try {
+            const current = typeof element.getURL === 'function' ? String(element.getURL() ?? '') : ''
+            if (current !== '' && sameAddress(current, url)) return
             Promise.resolve(element.loadURL(url)).catch(() => undefined)
           } catch {
             // A guest that is gone cannot navigate; the next mount asks for a fresh lease.
           }
         }
-        element.addEventListener('dom-ready', loadConsole)
+        // `dom-ready` fires after EVERY navigation, so the listener is one-shot: leaving it in place made
+        // load → dom-ready → load → … run forever, and the panel's content pulsed instead of settling.
+        const onReady = () => {
+          element.removeEventListener('dom-ready', onReady)
+          loadConsole()
+        }
+        element.addEventListener('dom-ready', onReady)
         loadConsole()
-        return () => element.removeEventListener('dom-ready', loadConsole)
+        return () => element.removeEventListener('dom-ready', onReady)
       })
 
       // One release per lease, on unmount: the shell keeps the guest and its session alive until then.

@@ -657,6 +657,20 @@ if (mainRegistration) {
     fail('the desktop shell also drew an iframe, which it can never render')
   }
 
+  // One of the two reload-loop guards is checkable here, the other is not.
+  //
+  // Checkable: navigating without asking the guest where it already is. `dom-ready` fires after every
+  // navigation, so a load that never compares addresses re-navigates across re-renders (measured: the
+  // panel's content pulsed between blank and loaded).
+  //
+  // NOT checkable here: that the `dom-ready` listener removes itself. A string search for it is satisfied
+  // by the effect's cleanup line alone — deleting the self-removal still matched, so the rule could never
+  // fail. A behavioural assertion would need a DOM element the stub's ref cannot assign. It stays an
+  // on-machine check, recorded as such in the CHANGELOG.
+  if (!SOURCE.includes('element.getURL(')) {
+    fail('the guest is navigated without asking where it already is — a reload loop waits there')
+  }
+
   // Outside the shell there is no bridge, and the plain frame is correct there.
   delete window_.dshDesktop
   const webView = await renderAfterFlush('main console web', mainRegistration.component, { ctx })
