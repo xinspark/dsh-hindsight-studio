@@ -366,10 +366,15 @@ export async function componentState() {
       installed: engineVersion !== undefined,
       version: engineVersion,
       wanted: wanted === '' ? undefined : wanted,
-      // A pinned version is a choice, not a pending update: the page must not advertise 「可更新」 for a
-      // version the operator asked for by hand (the update verb only moves what nobody pinned).
+      // A pinned version used to suppress 「可更新」 outright, on the theory that a hand-typed version is a
+      // decision rather than a pending update. That made the pin a trap: it hid the only notice that says a
+      // newer engine exists, and the notice is exactly how someone learns the engine they pinned has a bug.
+      // The pin still means something — the update verb now rewrites it — so it is reported, not obeyed.
       pinned: wanted !== '',
       latest: engineLatest,
+      // Computed here, not in the Client half: `latest !== version` is not "newer", and `compareVersion`
+      // lives on this side. `undefined` (registry unreachable, nothing installed) is "cannot tell".
+      outdated: isOutdated(engineLatest, engineVersion),
       path: layout.uvCache,
     },
     postgres: {
@@ -442,6 +447,22 @@ const compareVersion = (a, b) => {
 
 /** The newest unpacked version on disk, or undefined when nothing is unpacked. */
 const newestInstalled = (names) => (names.length === 0 ? undefined : names.slice().sort(compareVersion).at(-1))
+
+/**
+ * Whether a published version is newer than the one on disk.
+ *
+ * Three answers, not two: `undefined` means "cannot tell" and must never read as "up to date". An offline
+ * machine cannot reach the registry, and claiming everything is current is the one failure a person has no
+ * way to notice. `false` is reserved for an answer that was actually computed.
+ *
+ * Strictly "newer", not "different": a local build ahead of the registry (a checkout, a rollback, a yanked
+ * release) would otherwise advertise an update that is really a downgrade.
+ */
+export function isOutdated(latest, version) {
+  if (typeof latest !== 'string' || latest === '') return undefined
+  if (typeof version !== 'string' || version === '' || version === 'unknown') return undefined
+  return compareVersion(latest, version) > 0
+}
 
 /**
  * The `site-packages` directory inside one uv archive entry.
@@ -719,6 +740,10 @@ const ROW_WRITABLE = {
   'service.autoStart': ['service', 'autoStart'],
   'plugin.target': ['plugin', 'target'],
   'plugin.url': ['plugin', 'url'],
+  // Written by the engine update verb after a successful install. Without this the field keeps naming the
+  // version the operator typed, `resolveEngineVersion` prefers it on every later plain start, and the engine
+  // silently falls back to the older release the moment the daemon is restarted.
+  'service.embedVersion': ['service', 'embedVersion'],
 }
 
 /**
@@ -1159,13 +1184,24 @@ export async function componentAction(target, action, onOutput, options = {}) {
       // short-circuit with `already-running` — the update would report success and change nothing. Refuse
       // with a sentence the page can show instead; one Stop on the same row is the way forward.
       if (await daemonIsUp()) return { ok: false, id: target, action, error: 'daemon-running' }
-      // This verb means "fetch the newest engine", so it must not be short-circuited by the pin written by
-      // `attachUpstream()` (which names the version already on disk).
-      const started = await serviceSpawn('daemon', 'start', onOutput, { preferLatest: true })
-      // …and then the pin has to follow what was just installed, or the *next* plain start rebuilds the old
-      // engine. This is the other half of the same rule.
-      if (started.ok === true) return { ...started, pin: await pinEngineVersion() }
-      return started
+      // This verb means "fetch the newest engine", so neither record of the old one may short-circuit it:
+      // `preferLatest` steps over the pin `attachUpstream()` writes, and `ignoreRow` steps over the page's
+      // own 「引擎版本」 field, which otherwise wins outright and turned this verb into a reinstal of the
+      // version it was asked to replace.
+      const started = await serviceSpawn('daemon', 'start', onOutput, { preferLatest: true, ignoreRow: true })
+      if (started.ok !== true) return started
+      // …and then both records have to follow what was just installed, or the *next* plain start rebuilds
+      // the old engine. The pin alone was half the rule: the page field is the one `resolveEngineVersion`
+      // prefers, so leaving it naming the old version downgraded the engine silently on the next start.
+      // Both outcomes are returned; a write that did not take is an answer, never something to swallow.
+      const pin = await pinEngineVersion()
+      const installed = pin !== null && typeof pin === 'object' && typeof pin.embedVersion === 'string'
+        ? pin.embedVersion
+        : undefined
+      const row = installed === undefined
+        ? { ok: false, error: 'unknown-engine' }
+        : await writeRowConfig({ 'service.embedVersion': installed })
+      return { ...started, pin, row }
     }
     if (action === 'start') {
       const missing = await configGate()
@@ -2957,11 +2993,18 @@ export async function daemonEnv() {
  * by `attachUpstream()` from the engine **already on disk** — honouring it in the update verb re-installs
  * exactly what is there and reports success.
  */
-export function resolveEngineVersion({ rowVersion = '', configVersion = '', preferLatest = false } = {}) {
+export function resolveEngineVersion({ rowVersion = '', configVersion = '', preferLatest = false, ignoreRow = false } = {}) {
   // The shape must accept what the detector can return: PEP 440 allows a no-separator pre-release
   // (`2.0.0rc1`), and rejecting it made a start of a perfectly installed engine fail with `invalid-version`.
   const pattern = /^\d+(?:\.\d+)*(?:[a-zA-Z][a-zA-Z0-9.]*|[.+-][0-9A-Za-z.-]+)?$/
   const row = String(rowVersion).trim()
+  // `ignoreRow` is for the update verb alone, and it exists because of an ordering trap: the page field
+  // wins over `preferLatest` below, so with `embedVersion: 1.2.1` in the row the update verb asked uvx for
+  // 1.2.1, reinstalled it, and reported success — an update that changed nothing. The verb means "move to
+  // the newest engine", so it is the one caller allowed to look past the field it is about to rewrite.
+  // Deliberately NOT folded into `preferLatest`: that flag's precedence is asserted by this repository's
+  // own gate (`rowVersion` beats `preferLatest`), and weakening it would let a plain start ignore the field.
+  if (ignoreRow === true) return { version: 'latest' }
   // An explicit page value is the operator's decision — it wins over "latest" and over the pin.
   if (row !== '') return pattern.test(row) ? { version: row } : { version: 'latest', invalid: row }
   if (preferLatest === true) return { version: 'latest' }
@@ -3039,6 +3082,7 @@ async function serviceSpawn(id, action, onOutput, options = {}) {
     rowVersion,
     configVersion: typeof config?.embedVersion === 'string' ? config.embedVersion : '',
     preferLatest: options?.preferLatest === true,
+    ignoreRow: options?.ignoreRow === true,
   })
   // Not a version anywhere: refuse and name it, rather than quietly fetching `latest` because of a typo.
   if (resolved.invalid !== undefined) {

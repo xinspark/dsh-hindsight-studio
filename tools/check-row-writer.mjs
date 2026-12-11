@@ -89,6 +89,20 @@ try {
   const backup = readFileSync(`${patchFile}.bak-before-studio-row`, 'utf8')
   check(backup === beforeSecond, 'the backup is not the file as it stood immediately before this write')
 
+  // The engine update verb rewrites this leaf after installing a newer engine, so the round trip has to be
+  // proven rather than assumed: `resolveEngineVersion` prefers this field on every plain start, and a write
+  // that silently missed would downgrade the engine on the next restart.
+  const pinned = await mod.writeRowConfig({ 'service.embedVersion': '1.3.2' })
+  check(pinned.ok === true, `writing the engine version failed: ${JSON.stringify(pinned)}`)
+  const afterPin = await mod.patchRowConfig()
+  check(afterPin?.service?.embedVersion === '1.3.2',
+    `the engine version read back as ${JSON.stringify(afterPin?.service?.embedVersion)}`)
+  const pinText = readFileSync(patchFile, 'utf8').replace(/\r\n/g, '\n')
+  const pinCount = pinText.split('embedVersion:').length - 1
+  // "0" is the other way this assertion can fail (the key silently not written, because the path is not in
+  // ROW_WRITABLE) — so the message names the count instead of assuming duplicates.
+  check(pinCount === 1, `the engine version appears ${pinCount} time(s) in the row, expected exactly 1`)
+
   // A `'` is doubled on write (YAML escaping) and has to be un-doubled on read, or the row's own verify
   // fails and the write rolls back: a path with an apostrophe could never be stored.
   const quoted = await mod.writeRowConfig({ 'storage.root': "E:/it's#here" })

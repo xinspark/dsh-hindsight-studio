@@ -207,8 +207,13 @@ const useStateStub = (initial) => {
     stateDirty = true
   }]
 }
+// Optional Client services are read through `ctx.get`, so the stub has to be able to answer one — otherwise
+// a feature that depends on a service ("does this Host have a Plugins page?") can only ever be tested on its
+// absent branch. Each case sets `services` before a render.
+let services = {}
 const ctx = {
-  get: () => undefined,  effect: (callback, label) => {
+  get: (key) => services[key],
+  effect: (callback, label) => {
     const disposer = callback()
     disposers.push([label ?? 'effect', disposer])
     return () => {}
@@ -510,6 +515,76 @@ if (sectionRegistration) {
   // card on a disabled plugin only invites somebody to read it as a fault (same rule as
   // dsh-ops: `detail.js:116-118`).
   if (disabledRow !== null) fail('detail.section rendered for a disabled row')
+}
+
+// --- the engine row's update notice, both directions ------------------------
+// 「可更新」 was suppressed for a pinned engine version, which hid the only notice that says a newer engine
+// exists — exactly when the pin made it matter. A badge that is always on is as wrong as one that is never
+// on, so both states are asserted, and the fixture mutates the single payload the way the Host would.
+if (sectionRegistration) {
+  const engineFixture = endpoints['/hindsight/components'].engine
+  const ownSubject = {
+    subject: { kind: 'bundle', pkg: { name: PACKAGE, enabled: true, version: '0.1.0', rows: [{ rowId: ROW_ID, moduleName: PACKAGE, enabled: true }] } },
+  }
+  engineFixture.version = '1.2.1'
+  engineFixture.latest = '1.3.2'
+  engineFixture.pinned = true
+  engineFixture.outdated = true
+  const pinnedOutdated = await renderAfterFlush('detail.section engine outdated', sectionRegistration.component, ownSubject)
+  if (!paintText(pinnedOutdated).includes('st.comp.updatable')) {
+    fail('the engine row hid 「可更新」 for a pinned engine that has a newer version')
+  }
+  // …and the target version is on the row, or the reader cannot tell what the click will install.
+  if (!paintText(pinnedOutdated).some((text) => text.includes('1.2.1 → 1.3.2'))) {
+    fail('the engine row did not name the version it would move to')
+  }
+  // The third answer: "cannot tell" (registry offline) is neither an update nor a claim of being current.
+  engineFixture.outdated = undefined
+  const unknownLatest = await renderAfterFlush('detail.section engine unknown', sectionRegistration.component, ownSubject)
+  if (paintText(unknownLatest).includes('st.comp.updatable')) {
+    fail('the engine row advertised an update it could not verify')
+  }
+  // Restore the shared payload for anything that renders after this block.
+  engineFixture.latest = '1.2.1'
+  engineFixture.pinned = false
+  engineFixture.outdated = false
+}
+
+// --- the console panel's route to the plugin page ---------------------------
+// `pluginNavigation.openBundle(pkg)` is the native way in; `layout.selectPanel('plugins')` is the fallback
+// the plugin manager itself uses. Both are optional services, so all three cases are asserted: the bundle
+// is opened when the service exists, the panel is selected when only layout exists, and no button is drawn
+// when neither does — a button that cannot do anything is worse than no button.
+if (mainRegistration) {
+  const opened = []
+  const stopped = { ok: true, url: 'http://127.0.0.1:19077/', engine: true, running: false }
+  const openFixture = endpoints['/hindsight/open']
+  Object.assign(openFixture, stopped)
+
+  services = { pluginNavigation: { openBundle: (name) => opened.push(name) } }
+  const withNavigation = await renderAfterFlush('main console stopped (navigation)', mainRegistration.component, { ctx })
+  if (!paintText(withNavigation).includes('panel.openDetail')) {
+    fail('the stopped console panel offered no way to the plugin page')
+  }
+  clickAll('main console stopped (navigation)', withNavigation)
+  if (opened.length !== 1 || opened[0] !== PACKAGE) {
+    fail(`the plugin-page button opened ${JSON.stringify(opened)}, expected exactly ["${PACKAGE}"]`)
+  }
+
+  const selected = []
+  services = { layout: { selectPanel: (panel) => selected.push(panel) } }
+  const withLayout = await renderAfterFlush('main console stopped (layout)', mainRegistration.component, { ctx })
+  clickAll('main console stopped (layout)', withLayout)
+  if (selected.length !== 1 || selected[0] !== 'plugins') {
+    fail(`the fallback selected ${JSON.stringify(selected)}, expected exactly ["plugins"]`)
+  }
+
+  services = {}
+  const alone = await renderAfterFlush('main console stopped (no services)', mainRegistration.component, { ctx })
+  if (paintText(alone).includes('panel.openDetail')) {
+    fail('the console panel drew a plugin-page button with no way to reach a Plugins page')
+  }
+  Object.assign(openFixture, { running: true })
 }
 
 // --- handlers that call a name the file never defined -----------------------

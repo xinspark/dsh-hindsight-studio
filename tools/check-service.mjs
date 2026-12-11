@@ -405,8 +405,32 @@ try {
   for (const version of ['2.0.0rc1', '1.2.1a1', '2.0.0.post1', '1.2.1+cu121', '1.2.1.dev3']) {
     assert.equal(resolve({ configVersion: version }).version, version, `the detector's ${version} must be usable as a pin`)
   }
+  // The update verb is the one caller allowed to look past the page field, because it is about to rewrite
+  // it. Without this the verb asked uvx for the version it was asked to replace, reinstalled it, and
+  // reported success — an update that changed nothing. `preferLatest` keeps its own precedence above, so a
+  // plain start still honours the field.
+  assert.equal(resolve({ rowVersion: '1.2.1', preferLatest: true, ignoreRow: true }).version, 'latest',
+    'the update verb must not be short-circuited by the page field it rewrites')
+  assert.equal(resolve({ rowVersion: '1.2.1', preferLatest: true }).version, '1.2.1',
+    'and nothing else may ignore that field')
 } catch (error) {
   fail(`engine version rule: ${error.message}`)
+}
+
+// 10b — "is a newer one published": three answers, and the third one is not "no".
+try {
+  const outdated = mod.isOutdated
+  assert.equal(outdated('1.3.2', '1.2.1'), true, 'a newer published version is an update')
+  assert.equal(outdated('1.2.1', '1.2.1'), false, 'the same version is not an update')
+  // A local build ahead of the registry (a checkout, a rollback, a yanked release) must not be advertised as
+  // an update: `latest !== version` would have said yes and the "update" would be a downgrade.
+  assert.equal(outdated('1.2.1', '1.3.2'), false, 'a version ahead of the registry is not an update')
+  // "Cannot tell" is its own answer. An offline machine must never be described as up to date.
+  assert.equal(outdated(undefined, '1.2.1'), undefined, 'an unreachable registry is unknown, not current')
+  assert.equal(outdated('1.3.2', undefined), undefined, 'nothing installed is unknown too')
+  assert.equal(outdated('1.3.2', 'unknown'), undefined, 'an unreadable on-disk version is unknown too')
+} catch (error) {
+  fail(`outdated rule: ${error.message}`)
 }
 
 // 11 — the bundled-PostgreSQL version parser: pg0's `start --help` is the only place it is written.

@@ -107,6 +107,7 @@ window.__ModuleLoader__.load({
       'st.comp.stopFailed': '停不掉 PID {pid}：它可能属于别的账户，或者进程已退出、pid 文件还留着。',
       'st.comp.uninstall': '卸载',
       'st.comp.updatable': '可更新',
+      'st.comp.pinnedUpdate': '更新会把页面上的「引擎版本」改成本次装上的版本',
       'st.comp.pathSuffix': ' 路径：',
       'st.comp.byPluginPage': '由「插件」页安装',
       'st.comp.noManager': '当前宿主没有暴露插件管理器，无法在本页安装或卸载。',
@@ -217,6 +218,7 @@ window.__ModuleLoader__.load({
       'panel.stoppedHint': '引擎在，但控制台没起来。首次启动要下载并解包引擎，可能几分钟。',
       'panel.start': '启动控制台',
       'panel.starting': '正在启动…',
+      'panel.openDetail': '前往插件详情页',
       'panel.reload': '刷新',
       'panel.rightTab': '右侧标签打开',
       'panel.external': '外部浏览器',
@@ -475,6 +477,7 @@ window.__ModuleLoader__.load({
       'st.comp.stopFailed': 'PID {pid} could not be stopped: it may belong to another account, or the pid file outlived the process.',
       'st.comp.uninstall': 'Uninstall',
       'st.comp.updatable': 'update',
+      'st.comp.pinnedUpdate': 'Updating rewrites the page’s engine-version field to the version it installs',
       'st.comp.pathSuffix': ' path:',
       'st.comp.byPluginPage': 'install it from the Plugins page',
       'st.comp.noManager': 'This host exposes no plugin manager, so this page cannot install or remove it.',
@@ -578,6 +581,7 @@ window.__ModuleLoader__.load({
       'panel.stoppedHint': 'The engine is there but the console is not up. A first start downloads and unpacks the engine, which can take minutes.',
       'panel.start': 'Start console',
       'panel.starting': 'Starting…',
+      'panel.openDetail': 'Open the plugin page',
       'panel.reload': 'Reload',
       'panel.rightTab': 'Open in a right-side tab',
       'panel.external': 'External browser',
@@ -816,6 +820,7 @@ window.__ModuleLoader__.load({
 .hs-comp-state{color:var(--dsw-alias-label-primary)}
 .hs-comp-version{color:var(--dsw-alias-label-tertiary);font-size:12px}
 .hs-comp-update{margin-left:2px;font-size:12px}
+.hs-empty-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .hs-comp-path .hs-comp-name,.hs-comp-pathvalue{font-size:12px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
 .hs-axis{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:14px 0 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
 .hs-axis:first-of-type{margin-top:0}
@@ -1495,6 +1500,7 @@ window.__ModuleLoader__.load({
                           type: 'button',
                           className: 'hs-link hs-comp-update',
                           disabled: item.busy,
+                          title: item.updateHint,
                           onClick: item.onUpdate,
                         }, t('st.comp.updatable')))
                     : null,
@@ -2781,6 +2787,11 @@ window.__ModuleLoader__.load({
               && typeof item.wanted === 'string'
               && item.version !== undefined
               && item.wanted !== item.version
+            // The Host answers "is a newer one published" as a boolean and returns `undefined` when it could
+            // not tell (registry offline, engine not installed). Inferring it here from `latest !== version`
+            // was both a downgrade prompt (a local build ahead of the registry) and an "offline means
+            // current" claim; the version comparison belongs where `compareVersion` lives.
+            const engineOutdated = item.id === 'engine' && item.outdated === true
             const version = item.installed ? (item.version ?? item.wanted) : undefined
             // "Enabled" has to mean one thing per row, and the row has to agree with its own buttons:
             // the plugin is enabled when the profile mounts it, the engine when the daemon is running it,
@@ -2795,19 +2806,22 @@ window.__ModuleLoader__.load({
               stateText: item.installed
                 ? (live ? t('st.comp.enabled') : t('st.comp.available'))
                 : t('st.comp.missing'),
-              version: pgOutdated ? `${item.version} → ${item.wanted}` : version,
+              version: pgOutdated
+                ? `${item.version} → ${item.wanted}`
+                : engineOutdated ? `${item.version} → ${item.latest}` : version,
               // The unpacker's own version, because it is what decides which server comes next time.
               extra: item.pg0 === undefined
                 ? undefined
                 : (item.pg0Latest !== undefined && item.pg0Latest !== item.pg0
                   ? `pg0 ${item.pg0} → ${item.pg0Latest}`
                   : `pg0 ${item.pg0}`),
-              // A pinned engine version is a decision, not a pending update: the badge would otherwise stay
-              // on forever, because the plugin never moves a version the operator typed by hand.
-              updatable: pgOutdated || (item.pinned !== true && item.installed
-                && item.latest !== undefined
-                && item.version !== undefined
-                && item.latest !== item.version),
+              // The badge says one thing: a newer version exists. `pinned` no longer hides it — a pin used to
+              // suppress the only notice that says so, which is how an engine with a known bug stays
+              // installed. The update verb now rewrites the pin, so following the badge is consistent.
+              updatable: pgOutdated || engineOutdated,
+              // …but the pin still has a consequence worth stating before the click: the field the operator
+              // typed will be rewritten to whatever gets installed. A tooltip says it without growing the row.
+              updateHint: engineOutdated && item.pinned === true ? t('st.comp.pinnedUpdate') : undefined,
               path: item.id === 'plugin' ? undefined : item.path,
               busy: busyComponent !== undefined,
               // 「可更新」is a real action, not a label: for the plugin it re-installs through the
@@ -3223,6 +3237,35 @@ window.__ModuleLoader__.load({
         fetch(OPEN + 'console&launch=1', { method: 'POST', headers: { accept: 'application/json' } }).catch(() => undefined)
       }
 
+      // Any optional Client service, read the way the host documents it: through `ctx.get`, never by listing
+      // it in `inject`. A service named there makes the whole plugin wait for it, so a page without the
+      // plugin manager would show nothing at all instead of this panel.
+      const serviceOf = (name) => (ctx !== undefined && ctx !== null && typeof ctx.get === 'function' ? ctx.get(name) : undefined)
+      const navigation = serviceOf('pluginNavigation')
+      const layout = serviceOf('layout')
+      // Two ways to reach the Plugins page, in the order the plugin manager itself uses: open this bundle's
+      // detail page, else select the panel. Neither present means there is no page to go to, and a button
+      // that cannot do anything is worse than no button.
+      const canOpenDetail = (navigation !== undefined && navigation !== null && typeof navigation.openBundle === 'function')
+        || (layout !== undefined && layout !== null && typeof layout.selectPanel === 'function')
+      const openDetail = () => {
+        if (navigation !== undefined && navigation !== null && typeof navigation.openBundle === 'function') {
+          try {
+            navigation.openBundle(PKG)
+            return
+          } catch {
+            // Fall through: a navigation service that throws is still worth the plain panel below.
+          }
+        }
+        if (layout !== undefined && layout !== null && typeof layout.selectPanel === 'function') {
+          try {
+            layout.selectPanel('plugins')
+          } catch {
+            // Nothing left to try; the button is only drawn when one of these exists.
+          }
+        }
+      }
+
       // The same door the foot entry used: the right Sidebar's Browser tab. It throws on a page
       // without a Session and when the browser entry is not composed, so the external browser is one
       // failure away rather than the only option.
@@ -3267,12 +3310,19 @@ window.__ModuleLoader__.load({
                   : state === 'failed' ? t('panel.noUrlHint')
                     : t('panel.loading')),
             state === 'stopped' || state === 'starting'
-              ? h('button', {
-                type: 'button',
-                className: 'hs-save',
-                disabled: state === 'starting',
-                onClick: startConsole,
-              }, t(state === 'starting' ? 'panel.starting' : 'panel.start'))
+              ? h('div', { className: 'hs-empty-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'hs-save',
+                  disabled: state === 'starting',
+                  onClick: startConsole,
+                }, t(state === 'starting' ? 'panel.starting' : 'panel.start')),
+                // The panel already says the engine is there and the console is not; the next thing a reader
+                // needs is the Components row that starts it, and making them hunt for that page by hand was
+                // the gap. Placed second so the primary action keeps the leading position.
+                canOpenDetail
+                  ? h('button', { type: 'button', className: 'hs-small', onClick: openDetail }, t('panel.openDetail'))
+                  : null)
               : null),
       )
     }

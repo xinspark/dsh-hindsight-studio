@@ -2808,3 +2808,78 @@ is the plugin's`。改成单版本号后转绿——这条规则不是装饰，�
 
 六门全绿（22 schema 叶子、24 个 Host 码、19 篇文档）；包内 39 个文件（新增 `.editorconfig`）。
 没动 Host / Client 代码，不需要重启实例。
+## 0.8.94 — 引擎行能看见更新，也真的能更新
+
+两件事：详情页状态区的引擎行要有版本更新检测，记忆控制台黄框那句「引擎在，但控制台没起来」旁边
+要能直接走到插件详情页。
+
+### 先说一个差点做错的：只放开提示，更新是假的
+
+引擎行早就在取 PyPI 的最新版本（`latestEngineVersion()` → `hindsight-embed`），不显示「可更新」是因为
+客户端那句 `updatable: ... && item.pinned !== true`。看起来只要删掉 `pinned` 这一项就行——但点击之后
+会走到 `serviceSpawn(..., { preferLatest: true })` → `resolveEngineVersion({ rowVersion: '1.2.1', ... })`，
+而解析顺序是**页面字段优先于 preferLatest**：
+
+```
+index.js  if (row !== '') return { version: row }        ← 先命中
+          if (preferLatest === true) return { version: 'latest' }
+```
+
+于是 uvx 收到 `hindsight-embed@1.2.1`，重装同一个版本、报告成功，界面显示「已更新」而磁盘上什么都没变。
+这条顺序还被本仓库自己的门钉着（`rowVersion` beat `preferLatest`），所以不能靠改它来绕过。
+
+第二个同源的坑：即使真装上了新版，`pinEngineVersion()` 只写 `coding-agent.json`，patch 行的
+`embedVersion: 1.2.1` 不动——下一次普通「启动」又按 1.2.1 装回去，整件事白做。
+
+### 修法（四处）
+
+1. **判定收敛到 Host**：新增 `isOutdated(latest, version)`，用已有的 `compareVersion` 比较，返回
+   **三态**——`true` / `false` / `undefined`（registry 不可达、未安装、磁盘版本读不出）。`undefined`
+   不是「最新」，这一点单独用断言钉住。`componentState().engine.outdated` 由它算，客户端不再自己用
+   `latest !== version` 推断（那个推断在「本地版本比 registry 新」时会误报可更新，即把降级说成更新）。
+2. **更新动词单独获得越权**：`resolveEngineVersion` 新增 `ignoreRow`，只由引擎更新动词传，且**只**作用于
+   它自己——`preferLatest` 的既有语义一个字没改，普通启动照旧尊重页面上那个字段。
+3. **装完回写两处**：`pinEngineVersion()`（原有）之后，再 `writeRowConfig({ 'service.embedVersion': 实装版本 })`，
+   `ROW_WRITABLE` 因此从 5 个键变成 6 个。两个结果都返回，写失败如实报 `unknown-engine` / 写入结果，
+   不吞。
+4. **客户端的提示**：`updatable: pgOutdated || item.outdated === true`；为真时版本文字显示
+   `1.2.1 → 1.3.2`（与 PostgreSQL 行同一形态）；`pinned` 不再抑制提示，改为按钮的 tooltip 说明
+   「更新会把页面上的「引擎版本」改成本次装上的版本」。
+
+### 黄框里的「前往插件详情页」
+
+用原生入口，不造路由。插件管理器的 README 写明契约：其它 Client 插件通过 `ctx.get('pluginNavigation')`
+读它、调用 `openBundle(packageName)` 打开某个 bundle 的详情页；官方自己的入口行也是这么调的
+（`ctx.get('pluginNavigation')?.openBundle(pkg)`，退路 `ctx.layout.selectPanel('plugins')`）。
+
+所以：`ctx.get('pluginNavigation')?.openBundle('dsh-hindsight-studio')` → 退 `ctx.get('layout')?.selectPanel('plugins')`
+→ 两者都拿不到时**不画这个按钮**（一个点了没反应的按钮比没有更差）。**必须用 `ctx.get` 可选读**，
+不能写进 `inject`：写进去会让整个插件在没有插件管理器的页面上一直挂起而不加载。
+
+### 判据（每条都做过变异验证，下面是变异后的真实失败文本）
+
+| 变异 | 门禁报出的原文 |
+| --- | --- |
+| 删掉 `ignoreRow` 分支 | `engine version rule: the update verb must not be short-circuited by the page field it rewrites` · `'1.2.1' !== 'latest'` |
+| `isOutdated` 改回 `!==` | `outdated rule: a version ahead of the registry is not an update` · `true !== false` |
+| 把 `pinned` 加回抑制 | `the engine row hid 「可更新」 for a pinned engine that has a newer version` |
+| 版本文字不再写目标版本 | `the engine row did not name the version it would move to` |
+| 按钮不受服务存在性约束 | `the console panel drew a plugin-page button with no way to reach a Plugins page` |
+| `openBundle` 传错包名 | `the plugin-page button opened ["wrong-package"], expected exactly ["dsh-hindsight-studio"]` |
+| `service.embedVersion` 移出 `ROW_WRITABLE` | `the engine version appears 0 time(s) in the row, expected exactly 1` |
+
+最后那条断言的第一版消息写的是「写了不止一次」，而变异实际是「一次都没写」——失败理由说错了方向。
+改成打印真实次数。
+
+六门全绿（22 schema 叶子、**6** 个可写路径、24 个 Host 码、19 篇文档）。
+
+### 生效
+
+Host 与 Client 都改了：**Host 要重启实例**，`client.js` 刷新页面即可。
+
+### 顺带
+
+这台机器的引擎是 1.2.1，PyPI 上是 1.3.2。1.2.1 起 daemon 会在启动时崩在
+`TypeError: Invalid timeout ... got <class 'httpx.Timeout'>`（openai 现在基于 httpx2，而 httpx2 ≥2.17 不再
+接受别的库的 Timeout 对象）；上游在 1.3.1+ 修好了，1.3.2 的 `build_sdk_timeout(self.timeout, Timeout)`
+传的是 openai 自己的 `Timeout`。这个「可更新」就是修它的正规入口。
