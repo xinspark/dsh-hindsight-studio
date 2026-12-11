@@ -587,6 +587,43 @@ if (mainRegistration) {
   Object.assign(openFixture, { running: true })
 }
 
+// --- the desktop shell gets a route, not a blank rectangle ------------------
+// Measured on this machine: inside the shell the frame fetches the console document (there is a live
+// connection to its port) yet paints nothing, while the same address renders in Edge. The shell serves its
+// pages from `dsh-app://`, a browser tab from `http://127.0.0.1:<port>`, so the panel picks a top-level
+// navigation there instead of an iframe. Both branches are asserted, because "never frame it" and "always
+// frame it" are each a different regression.
+if (mainRegistration) {
+  const hasClass = (node, className, budget = 0) => {
+    if (budget > 4000 || node === null || node === undefined) return false
+    if (Array.isArray(node)) return node.some((child) => hasClass(child, className, budget + 1))
+    if (typeof node !== 'object') return false
+    if (node.props !== undefined) {
+      if (node.props.className === className) return true
+      return hasClass(node.props.children, className, budget + 1)
+    }
+    return false
+  }
+
+  window_.location = { protocol: 'dsh-app:' }
+  const shellView = await renderAfterFlush('main console shell', mainRegistration.component, { ctx })
+  if (hasClass(shellView, 'hs-page-frame')) {
+    fail('the console panel still framed the console inside the desktop shell, where it paints nothing')
+  }
+  const shellText = paintText(shellView).join(' ')
+  if (!shellText.includes('panel.shellHint')) fail('the shell said nothing about why the page is not embedded')
+  if (!shellText.includes('panel.rightTab')) fail('the shell offered no top-level route to the console')
+
+  // The browser tab keeps the inline view: that is the case the frame was built for, and the report from
+  // this machine is that it works there.
+  window_.location = { protocol: 'http:' }
+  const webView = await renderAfterFlush('main console web', mainRegistration.component, { ctx })
+  if (!hasClass(webView, 'hs-page-frame')) {
+    fail('the console panel dropped the inline frame outside the desktop shell')
+  }
+  delete window_.location
+}
+
 // --- handlers that call a name the file never defined -----------------------
 // A collapsed card keeps its handlers out of the rendered tree, so walking a render cannot reach them
 // (measured: the key rows live inside cards that start collapsed, and a dangling onClick name there

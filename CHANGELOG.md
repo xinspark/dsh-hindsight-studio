@@ -2883,3 +2883,54 @@ Host 与 Client 都改了：**Host 要重启实例**，`client.js` 刷新页面�
 `TypeError: Invalid timeout ... got <class 'httpx.Timeout'>`（openai 现在基于 httpx2，而 httpx2 ≥2.17 不再
 接受别的库的 Timeout 对象）；上游在 1.3.1+ 修好了，1.3.2 的 `build_sdk_timeout(self.timeout, Timeout)`
 传的是 openai 自己的 `Timeout`。这个「可更新」就是修它的正规入口。
+## 0.8.95 — 桌面壳里那个白框：不再假装能内嵌
+
+记忆控制台面板在**桌面壳**里是一块白屏，在**浏览器标签页**里同一个地址却完全正常。这一节记录查到的
+事实、没查到的那一条，以及为什么修法是「换一条路」而不是「修内嵌」。
+
+### 查到的事实（都是可复跑的）
+
+| 检查 | 结果 |
+| --- | --- |
+| 19077 上的服务 | `hindsight-control-plane`（node，PID 22068） |
+| 路由 | `/` → 307 → `/dashboard` → **200**（155 KB HTML） |
+| 数据面 | `/api/health` → `dataplane.status = connected`，指向 9077 |
+| 内容 | `/api/banks` → 7 个库，365 / 723 / 394 … 条事实 |
+| 浏览器里 | ✅ Edge 打开 19077 完整渲染出记忆库表格与按钮 |
+| 桌面壳里是否发请求 | ✅ 有：DSH 主进程到 19077 存在 ESTABLISHED 连接 |
+| 服务端是否禁止嵌入 | ❌ 无 `X-Frame-Options`、无 `frame-ancestors`；带 `Sec-Fetch-Dest: iframe` 的请求仍得 200 |
+| 是否 0 高度 | ❌ `.hs-page-frame{flex:1;min-height:360px}` |
+
+结论：**文档拉到了，框架内的应用在 Electron 渲染进程里没画出画面**。
+
+### 没查到的那一条
+
+具体是 Chromium 的哪条规则在拦，我没能证明：实例日志里搜 `Refused to frame` / `Mixed Content` /
+`frame-ancestors` 都是 0 条——桌面壳不把渲染进程的 console 写进实例日志。要坐实得在桌面窗口按 F12
+看 Console 第一条红字。**这一条不影响修法**，但它是「未验证」，不能写成已确认。
+
+### 修法
+
+判据用现成的、不自造：桌面壳的页面 origin 是 `dsh-app://`（启动参数 `--standard-schemes=dsh-app`，
+日志里的插件 bundle 也是 `dsh-app://app/plugins/...`），浏览器标签页是 `http://127.0.0.1:<port>`。
+所以 `location.protocol === 'dsh-app:'` 时**不画 iframe**，改为一句说明 + 「右侧标签打开」（顶层导航，
+不受这条限制）；`window.desktopNext` 作为第二个信号，因为它是官方桌面插件自己在读的桥，而且被沙箱化的
+`location` 访问会抛异常、不能把答案当成「否」。浏览器标签页保持内嵌不变。
+
+没选「同源反代」：那能让内嵌在两边都成立，但对象是一个 Next.js 应用，`/_next/*` 资源、RSC 载荷、
+绝对 URL 全要重写，改动量与长期维护成本不成比例。代价是桌面壳里没有内嵌视图了，只能点按钮在右侧标签看。
+
+### 判据（变异验证，下面是变异后的真实失败文本）
+
+| 变异 | 门禁报出的原文 |
+| --- | --- |
+| 忽略壳判据（始终内嵌） | `the console panel still framed the console inside the desktop shell, where it paints nothing` + `the shell said nothing about why the page is not embedded` |
+| 始终不内嵌 | `the console panel dropped the inline frame outside the desktop shell` |
+
+六门全绿（22 schema 叶子、6 个可写路径、24 个 Host 码、19 篇文档）。只改了 `client.js`：
+**刷新页面即可**，不用重启实例。
+
+### 顺带记一笔
+
+排查时用 Edge 打开过控制台，它顺带证明了另一件事：记忆库里的内容是真的（7 个库、几百到几百条事实），
+所以 0.8.94 那次引擎升级没有动到数据。

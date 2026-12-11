@@ -219,6 +219,7 @@ window.__ModuleLoader__.load({
       'panel.start': '启动控制台',
       'panel.starting': '正在启动…',
       'panel.openDetail': '前往插件详情页',
+      'panel.shellHint': '桌面壳里内嵌这块页面会白屏（同一个地址在浏览器标签页里正常）。用下面的按钮在右侧标签打开：',
       'panel.reload': '刷新',
       'panel.rightTab': '右侧标签打开',
       'panel.external': '外部浏览器',
@@ -582,6 +583,7 @@ window.__ModuleLoader__.load({
       'panel.start': 'Start console',
       'panel.starting': 'Starting…',
       'panel.openDetail': 'Open the plugin page',
+      'panel.shellHint': 'This page renders blank when framed inside the desktop shell (the same address is fine in a browser tab). Open it in a right-side tab with the button below:',
       'panel.reload': 'Reload',
       'panel.rightTab': 'Open in a right-side tab',
       'panel.external': 'External browser',
@@ -3237,6 +3239,30 @@ window.__ModuleLoader__.load({
         fetch(OPEN + 'console&launch=1', { method: 'POST', headers: { accept: 'application/json' } }).catch(() => undefined)
       }
 
+      /**
+       * Whether this page is the desktop shell rather than a browser tab.
+       *
+       * In the shell the console is a blank rectangle: the frame does fetch the document (a live connection
+       * to the console port is open while it shows nothing) but the page paints nothing there, while the
+       * very same address renders normally in Edge. The two origins differ: the shell serves its pages from
+       * `dsh-app://`, a browser tab from `http://127.0.0.1:<port>`. Rather than leave a blank void, the
+       * shell gets the route that is a top-level navigation, which is not subject to whatever blocks the
+       * frame.
+       *
+       * `desktopNext` is the second signal on purpose: it is the bridge the official desktop plugin reads,
+       * and an opaque `location` (which some sandboxed frames report) must not turn the answer into a no.
+       */
+      const shellPage = (() => {
+        const host = typeof window === 'object' && window !== null ? window : undefined
+        if (host === undefined) return false
+        try {
+          if (host.location !== undefined && host.location !== null && host.location.protocol === 'dsh-app:') return true
+        } catch {
+          // An opaque location throws on access; the bridge below still answers.
+        }
+        return host.desktopNext !== undefined && host.desktopNext !== null
+      })()
+
       // Any optional Client service, read the way the host documents it: through `ctx.get`, never by listing
       // it in `inject`. A service named there makes the whole plugin wait for it, so a page without the
       // plugin manager would show nothing at all instead of this panel.
@@ -3297,12 +3323,19 @@ window.__ModuleLoader__.load({
           ),
         ),
         state === 'ready'
-          ? h('iframe', {
-            className: 'hs-page-frame',
-            src: url,
-            title: t('panel.title'),
-            referrerPolicy: 'no-referrer',
-          })
+          ? (shellPage
+              ? h('div', { className: 'hs-empty' },
+                h('p', { className: 'hs-verdict' }, t('panel.shellHint')),
+                h('div', { className: 'hs-empty-actions' },
+                  // The same handler the header uses: a right-side Browser tab is a top-level navigation,
+                  // which is exactly what the shell needs.
+                  h('button', { type: 'button', className: 'hs-save', onClick: openRight }, t('panel.rightTab'))))
+              : h('iframe', {
+                className: 'hs-page-frame',
+                src: url,
+                title: t('panel.title'),
+                referrerPolicy: 'no-referrer',
+              }))
           : h('div', { className: 'hs-empty' },
             h('p', { className: 'hs-verdict' },
               state === 'absent' ? t('panel.absentHint')
