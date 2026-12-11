@@ -92,7 +92,8 @@ profile 目录来自 **Host 进程的 argv**，不是 `DSH_PROFILE_DIR`（后者
 - 样式随 `ctx.effect` 注入、随卸载摘除（`<style data-hindsight-studio>`），只用 `--dsw-alias-*` 主题变量；
 - `ctx.remote.<ns>` 是 traced 属性：必须在 `apply` 里解析一次再闭包传下去，渲染回调里懒读会抛；
 - 用到的服务必须写进模块的 `inject`（缺了 cordis 直接抛 `cannot get property X without inject`）；
-  `sidebarRight` 故意软读（`ctx.get`），因为它在没有会话时也应当让整个客户端半边活着。
+  `pluginNavigation` / `layout` 故意软读（`ctx.get`）：没有插件管理器时页面仍要能开，只是少一个
+  跳转按钮。`inject` 里写它们会让整个客户端半边等它们。
 
 ## 生命周期
 

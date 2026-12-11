@@ -3104,3 +3104,91 @@ loadConsole()                                        //   → loadURL → 导航
 
 只改 `client.js` 与门禁：**刷新页面即可**。
 
+
+## 0.8.99 — 控制台面板重构：租约不再是「可见性」的附属品
+
+### 症状
+
+0.8.98 之后面板不闪了，但页头那几个动作有一半是死的：点一次「刷新」，控制台就再也不回来；
+控制台短暂不可达、或者点过「启动控制台」之后，同样空白。
+
+### 根因（有出处）
+
+外壳的租约是**一次性**的，`app.asar/lib/browser-guests-Bo8oFON1.js:114,118`：
+
+```js
+if (lease === void 0 || lease.owner !== owner || lease.attached || params.partition !== lease.partition) {
+  event.preventDefault();
+  return;
+}
+lease.attached = true;
+```
+
+旧面板把租约绑在「可见分支」上：`state !== 'ready'` 时整棵 `<webview>` 从渲染树里消失，而
+`guestLease.current` 没有清空。于是任何一次状态翻转 → 元素卸载（租约作废）→ 状态回到 `ready`
+→ 用同一个已作废的租约再挂 → `will-attach-webview` 直接拒 → **永久空白**。刷新按钮是最短的触发路径：
+`setNonce` → `load()` 把 state 置回 `loading` → 卸载。
+
+第二处同类：`guest.state !== 'idle'` 这个守卫让「再申请一次」永远不成立——释放之后没有租约回得来。
+
+### 改法：把三个关注点拆开
+
+| 之前 | 之后 |
+| --- | --- |
+| `ConsolePanel` 里约 350 行混着读地址、租约、导航、启动与渲染 | `consoleRead` / `consolePhase` / `sameAddress` 三个纯函数 + `useConsoleFeed`（地址与相位）/ `useConsoleGuest`（租约）/ `useGuestNavigation`（导航）+ `consoleHint` / `consoleSubtitle` / `followJob` 四个单职责小函数 |
+| 两处各写一遍 fetch（`load` 与 `reread`），失败时的映射还不一样 | 一条 `consoleRead()`；三个触发点（首读、8 秒定时 + focus、显式刷新）共用 |
+| 租约绑可见性 | 租约随面板生命周期持有，相位只控制 `hidden`（隐藏，不卸载） |
+| 「刷新」= 只重读地址，页面本身不动 | 「刷新」= 重读地址 + `element.reload()` 同一页（还在原地就不再导航一次） |
+| 控制台在同一端口重启（地址没变，屏上还是死页） | 相位从非 `ready` 回到 `ready` 时自动加一张导航票，重载同一页 |
+| 三层嵌套的 job 轮询 | `followJob(jobId, onSettled)` |
+| 「右侧标签打开」按钮 | 删除（所有者确认不再需要），i18n 键与 `ctx.sidebarRight` 读取一并消失 |
+
+另一半顺手修掉的是**状态语义**：静默复读（定时器、focus、刷新）不再把面板降级成别的相位——旧代码里
+一次「暂时读不到就 `failed`」就足以拆掉 guest，而这正是上面那条一次性租约被踩响的引信。
+
+### 门禁（每条都做过变异验证）
+
+| 新加的门 | 变异 | 结果 |
+| --- | --- | --- |
+| 刷新既不释放也不新租（点遍所有 handler 后 `released` 为空、`acquired` 仍为 1） | 让刷新先 `release(held.lease)` | 红 |
+| 控制台 down 时 guest 仍挂载 | 非 `ready` 时返回 `null`（等于卸载） | 红 |
+| 同上，guest 必须被隐藏 | `hidden: false` | 红 |
+| 刷新要真的重载内容 | 删掉 `element.reload(...)` 调用 | 红 |
+
+三条老断言全部保留：webview 三属性（`name` / `partition` / `src=about:blank#<lease>`）、
+壳里不画 iframe、浏览器标签页仍用 iframe。
+
+### 重构过程中自己引入的一条（已修）
+
+拆 `loadConsole` 的时候把原来的 `try/catch` 弄丢了。Electron 在 guest 尚未 attach 时，`getURL`、
+`loadURL` 是**同步抛错**的，于是第一次尝试会把异常从 effect 里抛出去、直接炸渲染树。现在改成：
+失败的尝试不记账（不写 `landed`），交给 `dom-ready` 那一次；只有成功的尝试才记账。
+这条门禁看不到（桩里 ref 是 null，这个函数根本进不去），属于实机项。
+
+### 未验证项（如实记）
+
+门禁的 DOM 桩不赋 ref、也不执行 effect 清理，所以这两条只有实机能看：
+
+- 「`dom-ready` 监听一次性」——把自移除那行删掉，源码里还剩 effect 的清理行，字符串断言照样匹配；
+- 「面板卸载时释放租约」——`useConsoleGuest` 的清理函数在桩里永远不跑。
+
+同理，给 acquire 加的 ref 守卫（防「effect 与它排队的 state 更新之间被父组件重渲染，从而租两个」
+这个窗口）也没有门禁，属于防御性代码，不宣称被覆盖。
+
+### 顺手改正的文档谎话
+
+- `docs/reference/native-contracts.md §15`：0.8.95 写的结论「插件不要试图在桌面壳里内嵌任何外部页面」
+  已被 0.8.97 的实测推翻。现在写清「子框架一定被拦，guest 租约走得通」，并把租约的四条硬约束
+  （attach 地址、先挂后导、一次性、加固清单含 `disableDialogs` 与下载全拒）记进去；
+- 同文件 §6「侧边浏览器」标注为本插件已不再使用（保留作对照，不删编号，避免别的文档锚点失效）；
+- `architecture.md`：软读清单从 `sidebarRight` 换成 `pluginNavigation` / `layout`；
+- `design.md`：G5 与「全插件没有 iframe」那句改成现在的事实；
+- `compatibility.md`：升级核对项改成租约契约；
+- `troubleshooting.md`：删掉「在侧边打开」那一节，补「点『外部浏览器』没反应」与
+  「面板空白 / 刷新之后空白」两条。
+
+六门全绿（22 schema 叶子、6 个可写路径、24 个 Host 码、19 篇文档）。
+
+### 生效
+
+只改 `client.js`、门禁与文档：**刷新页面即可**，不用重启实例。

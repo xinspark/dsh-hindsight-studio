@@ -671,6 +671,41 @@ if (mainRegistration) {
     fail('the guest is navigated without asking where it already is — a reload loop waits there')
   }
 
+  // 刷新 re-reads the address and reloads the page; it must not take a second lease.
+  //
+  // The shell stamps a lease `attached` when it approves the first attach and refuses every later attach
+  // of the same one (app.asar lib/browser-guests-*.js:114,118). Re-leasing on reload would be wasteful but
+  // correct; re-attaching a spent lease is the defect that was shipped — any state change away from
+  // `ready` unmounted the guest, and the panel never came back.
+  clickAll('main console guest (reload)', guestView)
+  if (released.length !== 0) {
+    fail(`the panel released ${JSON.stringify(released)} on 刷新 — a spent lease cannot be re-attached`)
+  }
+  if (acquired.length !== 1) {
+    fail(`刷新 asked the shell for ${acquired.length} guests, expected the one it already holds`)
+  }
+  if (!SOURCE.includes('element.reload(')) {
+    fail('刷新 does not reload the page it already shows — it only re-reads the address')
+  }
+
+  // A console that goes down keeps its guest mounted and hidden. Unmounting it spends the lease, and the
+  // next start would then need a lease this panel can no longer obtain: the blank-forever path.
+  const downFixture = endpoints['/hindsight/open']
+  const wasRunning = downFixture.running
+  downFixture.running = false
+  const parked = await renderAfterFlush('main console guest (console down)', mainRegistration.component, { ctx }, 3)
+  if (findNode(parked, (node) => node.type === 'webview') === undefined) {
+    fail('the console going down unmounted the guest — its lease is spent and the panel cannot come back')
+  }
+  const stageNode = findNode(parked, (node) => node.props !== undefined && node.props.className === 'hs-page-stage')
+  if (stageNode === undefined || stageNode.props.hidden !== true) {
+    fail('the guest stayed visible while the console was reported down')
+  }
+  if (!paintText(parked).includes('panel.stoppedHint')) {
+    fail('the guest hid the console without saying why')
+  }
+  downFixture.running = wasRunning
+
   // Outside the shell there is no bridge, and the plain frame is correct there.
   delete window_.dshDesktop
   const webView = await renderAfterFlush('main console web', mainRegistration.component, { ctx })

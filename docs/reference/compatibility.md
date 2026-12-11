@@ -28,7 +28,8 @@
    - `plugins.detail.section` 的 owner props 是否仍只有 `subject`；
    - `webServer.register` 的 `WebRoute` 是否仍是 `kind` + Node handler；
    - `subprocess.spawn` 的 spec 字段名（`argv` / `cwd` / `stdio` / `graceMs`）；
-   - `ctx.sidebarRight` 的命令在无会话时仍是抛错而不是静默返回；
+   - `window.dshDesktop.browser` 的 `acquire` / `release` 与 `about:blank#<lease>` 挂载契约，
+     以及租约是否仍是一次性（`lease.attached`，见 §15）；
 4. 全绿后更新本文件基线表、`docs/reference/native-contracts.md` 与 `CHANGELOG.md`，
    再把 `dsh.verifiedAgainst` 抬到新版本。
 

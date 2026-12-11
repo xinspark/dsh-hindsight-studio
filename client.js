@@ -220,9 +220,8 @@ window.__ModuleLoader__.load({
       'panel.starting': '正在启动…',
       'panel.openDetail': '前往插件详情页',
       'panel.guestLeasing': '正在向桌面壳申请内嵌…',
-      'panel.guestFailed': '内嵌失败（可以先用上方「右侧标签打开」）',
+      'panel.guestFailed': '内嵌失败（可以先用上方「外部浏览器」）',
       'panel.reload': '刷新',
-      'panel.rightTab': '右侧标签打开',
       'panel.external': '外部浏览器',
       'st.copied': '已复制 {url}',
       'st.upstreamUnknown': '读不到',
@@ -585,9 +584,8 @@ window.__ModuleLoader__.load({
       'panel.starting': 'Starting…',
       'panel.openDetail': 'Open the plugin page',
       'panel.guestLeasing': 'Asking the desktop shell for an embedded view…',
-      'panel.guestFailed': 'Embedding failed (the right-side tab above still works)',
+      'panel.guestFailed': 'Embedding failed (use External browser above)',
       'panel.reload': 'Reload',
-      'panel.rightTab': 'Open in a right-side tab',
       'panel.external': 'External browser',
       'st.copied': 'copied {url}',
       'st.upstreamUnknown': 'unreadable',
@@ -929,6 +927,8 @@ window.__ModuleLoader__.load({
 .hs-page-actions{display:flex;align-items:center;gap:14px;margin-left:auto}
 .hs-page-frame{flex:1;min-height:360px;width:100%;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2)}
 .hs-page-frame.hs-guest{display:flex}
+.hs-page-stage{flex:1;display:flex;min-height:0}
+.hs-page-stage[hidden]{display:none}
 .hs-empty{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:18px 2px;min-width:0}
 @media(max-width:440px){.hs-facts > div{grid-template-columns:1fr;gap:2px}}
 `
@@ -3101,105 +3101,316 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // --- the memory console: address, lease, page -------------------------------
+    //
+    // Three concerns used to be interleaved in one 350-line component: reading the console's address,
+    // holding a shell guest lease, and painting the phases. They are separated because the lease carries
+    // a rule the panel used to break — the shell stamps a lease `attached` when it approves the first
+    // attach and refuses every later attach of it (`app.asar/lib/browser-guests-*.js:114,118`). Holding a
+    // lease inside a *visible* branch destroyed it on the first state change: one press of 刷新, or one
+    // re-read that briefly saw the console down, and the panel was blank for the rest of its life.
+
+    /** The storage identity the shell keeps one session partition for. A name, never a path. */
+    const GUEST_WORKSPACE = 'dsh-hindsight-studio:console'
+
+    /**
+     * The desktop shell's guest-browser bridge, when this page runs inside it.
+     *
+     * An `<iframe>` to the console cannot work there: the shell's `will-frame-navigate` cancels every
+     * subframe navigation outside `dsh-app://app/` before a request is made (measured;
+     * docs/reference/native-contracts.md §15). What does work is the shell's own guest lease — the
+     * mechanism its right-side browser is built on, exposed to this renderer as
+     * `window.dshDesktop.browser`. A leased guest is a separate webContents rather than a subframe, so
+     * that gate is not in its path. Optional in both directions: no bridge simply means "not the shell".
+     */
+    function desktopBridge() {
+      const host = typeof window === 'object' && window !== null ? window : undefined
+      const bridge = host === undefined ? undefined : host.dshDesktop?.browser
+      if (bridge === undefined || bridge === null) return undefined
+      return typeof bridge.acquire === 'function' && typeof bridge.release === 'function' ? bridge : undefined
+    }
+
+    /**
+     * What the Host's answer means to this panel.
+     *
+     * The address alone used to collapse three different situations into one blank frame: a console that
+     * is not running and an engine that is not installed both arrived as a URL, so the panel showed a
+     * page that could not connect while every other row on screen said the stack was fine.
+     */
+    function consolePhase(answer) {
+      if (answer === null || typeof answer !== 'object') return 'unreachable'
+      if (typeof answer.url !== 'string' || answer.url === '') return 'unreachable'
+      if (answer.engine === false) return 'absent'
+      if (answer.running === false) return 'stopped'
+      return 'ready'
+    }
+
+    /** One read of the console's address: the only place that answer is interpreted. Never rejects. */
+    function consoleRead() {
+      return fetch(OPEN + 'console&json=1', { headers: { accept: 'application/json' } })
+        .then((response) => (response.ok ? response.json() : Promise.reject(new Error('HTTP ' + response.status))))
+        .then((answer) => ({ phase: consolePhase(answer), url: typeof answer?.url === 'string' ? answer.url : '' }))
+        .catch(() => ({ phase: 'unreachable', url: '' }))
+    }
+
+    /**
+     * Two addresses that differ only by the locale prefix the control plane rewrites in are one page.
+     *
+     * Comparing the raw strings made `/dashboard` (which the control plane serves as `/en/dashboard`) read
+     * as "not there yet": one more navigation, then one more, and the content never settled.
+     */
+    function sameAddress(left, right) {
+      try {
+        const a = new URL(left)
+        const b = new URL(right)
+        return a.host === b.host && a.pathname === b.pathname
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * The console's address, plus the phase the panel paints.
+     *
+     * One reader, three triggers: the first paint, a slow timer with window focus (the address is derived
+     * from the daemon's port, so it moves when the daemon restarts somewhere else), and an explicit
+     * re-read. Only the first read may paint 「正在读取地址…」: a re-read that repeats what is already on
+     * screen must not put a progress line over a live console — and the phase it used to set is what tore
+     * the guest off the screen.
+     */
+    function useConsoleFeed() {
+      const [url, setUrl] = useState('')
+      const [phase, setPhase] = useState('probing')
+      const [ticket, setTicket] = useState(0)
+      const live = useRef(true)
+      // The phase the last answer produced, kept beside the state rather than inside a state updater
+      // (updaters must stay pure). One transition needs a side effect: becoming reachable again has
+      // to reload the page, even when the address did not move — a daemon restarting on the same port.
+      const wasPhase = useRef('probing')
+
+      // A closed panel must stop answering: the timer, the focus listener and a pending read all outlive
+      // the component otherwise, and each one ends in a setter on something that is gone.
+      useEffect(() => {
+        live.current = true
+        return () => { live.current = false }
+      }, [])
+
+      const adopt = (answer, silent) => {
+        if (live.current === false) return
+        if (answer.url !== '') setUrl((previous) => (previous === answer.url ? previous : answer.url))
+        const previous = wasPhase.current
+        let next = answer.phase
+        // A start is a long job and this panel asked for it: a re-read that still says "stopped" is not
+        // the end of that job, and flipping back re-enabled the button that requests it again.
+        if (previous === 'starting' && next !== 'absent' && next !== 'ready') next = 'starting'
+        // A silent re-read that cannot reach the Host is not news: keep what is on screen.
+        if (silent === true && next === 'unreachable') next = previous
+        wasPhase.current = next
+        // Reachable again: same address or not, the page on screen was loaded against a dead port.
+        if (previous !== 'ready' && next === 'ready') setTicket((value) => value + 1)
+        setPhase(next)
+      }
+
+      const quietRead = () => {
+        consoleRead().then((answer) => adopt(answer, true))
+      }
+
+      // The first read, and every explicit re-read (刷新, and the read after a start finished).
+      useEffect(() => {
+        let ignore = false
+        consoleRead().then((answer) => {
+          if (!ignore) adopt(answer, ticket > 0)
+        })
+        return () => { ignore = true }
+      }, [ticket])
+
+      useEffect(() => {
+        const timer = typeof setInterval === 'function' ? setInterval(quietRead, 8000) : undefined
+        const host = typeof window === 'object' && window !== null ? window : undefined
+        if (host !== undefined && typeof host.addEventListener === 'function') host.addEventListener('focus', quietRead)
+        return () => {
+          if (timer !== undefined) clearInterval(timer)
+          if (host !== undefined && typeof host.removeEventListener === 'function') host.removeEventListener('focus', quietRead)
+        }
+      }, [])
+
+      return { url, phase, ticket, setPhase, refresh: () => setTicket((value) => value + 1) }
+    }
+
+    /**
+     * One shell lease, held for as long as the panel is open.
+     *
+     * Single use on the shell's side, so it is taken once per opening and kept: hiding the guest is the
+     * only way to stop showing it. The state machine is the guard — `idle` is what makes the acquire run
+     * exactly once — which is also why the effect carries no dependency list: whether a second lease is
+     * needed is a question about this panel, not about the shell.
+     */
+    function useConsoleGuest() {
+      const bridge = desktopBridge()
+      const [guest, setGuest] = useState({ state: bridge === undefined ? 'outside' : 'idle' })
+      const held = useRef(undefined)
+      // The state guard is what the renderer sees; this one closes the window between the effect and the
+      // state update it queues, where a parent re-render would otherwise lease a second guest whose lease
+      // nobody releases.
+      const asked = useRef(false)
+
+      useEffect(() => {
+        if (bridge === undefined || asked.current === true || guest.state !== 'idle') return
+        asked.current = true
+        setGuest({ state: 'asking' })
+        bridge.acquire(GUEST_WORKSPACE)
+          .then((reservation) => {
+            held.current = reservation.lease
+            setGuest({ state: 'ready', lease: reservation.lease, partition: reservation.partition })
+          })
+          .catch((error) => {
+            const message = error !== null && typeof error === 'object' && 'message' in error ? String(error.message) : String(error)
+            setGuest({ state: 'failed', error: message })
+          })
+      })
+
+      // One release per lease, on unmount: the shell keeps the guest and its session until then.
+      useEffect(() => () => {
+        const lease = held.current
+        held.current = undefined
+        if (lease === undefined || bridge === undefined) return
+        Promise.resolve(bridge.release(lease)).catch(() => undefined)
+      }, [])
+
+      return { bridge, guest }
+    }
+
+    /**
+     * Point the attached guest at the console.
+     *
+     * The element must attach with `src="about:blank#<lease>"` — that is what the shell's
+     * `will-attach-webview` matches on — so the real address is loaded afterwards. `dom-ready` fires after
+     * EVERY navigation, so the listener removes itself before navigating: an always-on listener ran
+     * load → dom-ready → load forever and the panel's content pulsed instead of settling (measured).
+     *
+     * The address is part of the key because the console moves when the daemon restarts on another port;
+     * `ticket` is part of it because 刷新 means "same address, load it again".
+     */
+    function useGuestNavigation(elementRef, lease, url, ticket) {
+      const [landed, setLanded] = useState('')
+      useEffect(() => {
+        const element = elementRef.current
+        if (element === null || element === undefined || typeof element.addEventListener !== 'function') return
+        if (lease === undefined || url === '') return
+        const key = lease + '|' + ticket + '|' + url
+        if (landed === key) return
+        // Electron throws from `getURL` / `loadURL` until the guest is attached and `dom-ready` has fired,
+        // so the first attempt is allowed to fail and a failed attempt must not record the key: the
+        // recorded key would block the second chance below and the panel would stay on about:blank.
+        const go = () => {
+          let done = false
+          try {
+            const current = typeof element.getURL === 'function' ? String(element.getURL() ?? '') : ''
+            if (current !== '' && sameAddress(current, url)) {
+              // Already showing that page: 刷新 asks for the content again, not for a new document tree.
+              if (typeof element.reload === 'function') element.reload()
+              done = true
+            } else if (typeof element.loadURL === 'function') {
+              Promise.resolve(element.loadURL(url)).catch(() => undefined)
+              done = true
+            }
+          } catch {
+            // Not attached yet; `dom-ready` below is the second chance.
+          }
+          if (done === true) setLanded(key)
+        }
+        // Two attempts on purpose: on this commit the element is in the DOM but the shell has not attached
+        // it yet, so the immediate call usually throws and the attach navigation lands on `dom-ready`.
+        const onReady = () => {
+          element.removeEventListener('dom-ready', onReady)
+          go()
+        }
+        element.addEventListener('dom-ready', onReady)
+        go()
+        return () => element.removeEventListener('dom-ready', onReady)
+      })
+    }
+
+    /**
+     * What to say above the console when it is not on screen.
+     *
+     * `roadblock` is the guest, when this page is inside the shell: the console being up and the guest
+     * being settled are two different answers, and reporting the first over an empty rectangle is the
+     * defect this line exists for.
+     */
+    function consoleHint(t, phase, guest) {
+      if (phase === 'ready') {
+        if (guest === undefined) return t('panel.loading')
+        if (guest.state !== 'failed') return t('panel.guestLeasing')
+        const detail = typeof guest.error === 'string' && guest.error !== '' ? ' · ' + guest.error : ''
+        return t('panel.guestFailed') + detail
+      }
+      if (phase === 'absent') return t('panel.absentHint')
+      if (phase === 'stopped' || phase === 'starting') return t('panel.stoppedHint')
+      if (phase === 'unreachable') return t('panel.noUrlHint')
+      return t('panel.loading')
+    }
+
+    /** The one-line status beside the title. */
+    function consoleSubtitle(t, phase, url) {
+      if (phase === 'ready') return url
+      if (phase === 'absent') return t('panel.absent')
+      if (phase === 'stopped' || phase === 'starting') return t('panel.stopped')
+      if (phase === 'unreachable') return t('panel.noUrl')
+      return t('panel.loading')
+    }
+
+    /**
+     * Follow a Host job to its end.
+     *
+     * `job: true` answers at once, so a refusal or a crash only exists in the job record: without
+     * following it the panel sat on 「正在启动…」 with its button disabled until someone reloaded.
+     */
+    function followJob(jobId, onSettled) {
+      const tick = () => fetch(JOB + '?id=' + encodeURIComponent(jobId), { headers: { accept: 'application/json' } })
+        .then((response) => response.json())
+        .then((state) => {
+          const job = state.ok === true ? state.job : undefined
+          if (job === undefined) { onSettled(false); return }
+          if (job.state === 'running') { setTimeout(tick, 1500); return }
+          onSettled(job.ok === true)
+        })
+        .catch(() => onSettled(false))
+      tick()
+    }
+
     /**
      * The console page, reached from a navigation row.
      *
-     * A row in `sidebar.panellist` is a selection, not an action: the list id addresses the `main`
-     * panel registered under the same id, and selecting a row whose panel is missing throws without
-     * changing the selection. This plugin therefore owns both halves, and the page is the console
-     * itself — the Host answers with the console's address (the one target whose URL carries no
-     * token) and the frame shows it. A page that refuses framing still leaves the three controls
-     * above it working, and the right-Sidebar browser tab stays one click away for anyone who wants
-     * the console beside the conversation rather than in place of it.
+     * A row in `sidebar.panellist` is a selection, not an action: the list id addresses the `main` panel
+     * registered under the same id, and selecting a row whose panel is missing throws without changing
+     * the selection. This plugin therefore owns both halves, and the page is the console itself — the
+     * Host answers with its address (the one target whose URL carries no token) and the page shows it.
+     *
+     * The phase decides whether the console is *visible*, never whether it is *mounted*: a guest that
+     * leaves the tree has spent its lease.
      */
     function ConsolePanel(props) {
       const t = props.t
       const ctx = props.ctx
-      const [url, setUrl] = useState('')
-      const [state, setState] = useState('loading')
-      const [nonce, setNonce] = useState(0)
+      const feed = useConsoleFeed()
+      const { bridge, guest } = useConsoleGuest()
+      const element = useRef(null)
+      useGuestNavigation(element, guest.state === 'ready' ? guest.lease : undefined, feed.url, feed.ticket)
 
-      // A closed panel must stop talking to the Host: the re-read timer, the focus listener and the
-      // delayed reload after a start all outlive the component otherwise, and each one ends in a
-      // `setState` on a component that is gone.
-      const mounted = useRef(true)
-      useEffect(() => {
-  mounted.current = true
-  return () => { mounted.current = false }
-}, [])
-
-      /**
-       * What the Host's answer means: install the engine, start the console, or look at it.
-       *
-       * The address alone used to collapse all three into one blank frame: a stopped console and a
-       * missing engine both arrived as a URL, so the panel showed a page that could not connect while
-       * every other row on screen said the stack was fine.
-       */
-      const stateOf = (result) => {
-        if (result === null || typeof result !== 'object') return 'failed'
-        if (typeof result.url !== 'string' || result.url === '') return 'failed'
-        if (result.engine === false) return 'absent'
-        if (result.running === false) return 'stopped'
-        return 'ready'
+      const openExternal = () => {
+        fetch(OPEN + 'console&launch=1', { method: 'POST', headers: { accept: 'application/json' } }).catch(() => undefined)
       }
-
-      const load = (keepStarting) => {
-        if (!mounted.current) return
-        if (keepStarting !== true) setState('loading')
-        fetch(OPEN + 'console&json=1', { headers: { accept: 'application/json' } })
-          .then((response) => (response.ok ? response.json() : Promise.reject(new Error('HTTP ' + response.status))))
-          .then((result) => {
-            if (typeof result?.url === 'string' && result.url !== '') setUrl(result.url)
-            const next = stateOf(result)
-            // A start is a long job: a re-read that still sees "stopped" is not the end of it. Flipping
-            // back 1.5 s in re-enabled the Start button and let the same job be requested again.
-            setState((previous) => (keepStarting === true && next === 'stopped' ? 'starting' : next))
-          })
-          .catch(() => setState('failed'))
-      }
-
-      useEffect(load, [nonce])
-
-      // The console's address is derived (daemon port + 10000, or the configured console port), so it
-      // moves whenever the daemon restarts on another port or that port is edited. A page that resolved
-      // it once would then sit on a dead frame while every other row on screen says the service is up.
-      // So the address is re-read on a slow timer and whenever the window regains focus, and a real
-      // change re-renders the frame; a failed re-read keeps the address that is already on screen.
-      useEffect(() => {
-        const reread = () => {
-          if (!mounted.current) return
-          fetch(OPEN + 'console&json=1', { headers: { accept: 'application/json' } })
-            .then((response) => (response.ok ? response.json() : Promise.reject(new Error('HTTP ' + response.status))))
-            .then((result) => {
-              const nextUrl = typeof result?.url === 'string' ? result.url : ''
-              if (nextUrl === '') return
-              setUrl((previous) => (previous === nextUrl ? previous : nextUrl))
-              // A stop is as real as a move: without this the frame stayed "ready" over a dead port. A
-              // pending start is the one exception — a re-read that cannot see it yet is not the end of it.
-              const nextState = stateOf(result)
-              setState((previous) => (previous === 'starting' && nextState === 'stopped' ? 'starting' : nextState))
-            })
-            .catch(() => undefined)
-        }
-        const timer = typeof setInterval === 'function' ? setInterval(reread, 8000) : undefined
-        const host = typeof window === 'object' && window !== null ? window : undefined
-        if (host !== undefined && typeof host.addEventListener === 'function') host.addEventListener('focus', reread)
-        return () => {
-          if (timer !== undefined) clearInterval(timer)
-          if (host !== undefined && typeof host.removeEventListener === 'function') host.removeEventListener('focus', reread)
-        }
-      }, [])
 
       /**
        * Start the console from here.
        *
-       * The address cannot become reachable without this, and sending the reader to another page to
-       * press the button they were just told about reads as a broken panel. The verb is a job (a first
-       * start downloads the engine and takes minutes), so this only asks; the slow re-read above is what
-       * discovers the moment the port answers.
+       * The address cannot become reachable without this, and sending the reader to another page to press
+       * the button they were just told about reads as a broken panel. A first start downloads the engine
+       * and takes minutes, so this asks and then follows the job.
        */
       const startConsole = () => {
-        setState('starting')
+        feed.setPhase('starting')
         fetch(SERVICE, {
           method: 'POST',
           headers: { accept: 'application/json', 'content-type': 'application/json' },
@@ -3207,156 +3418,27 @@ window.__ModuleLoader__.load({
         })
           .then((response) => response.json())
           .then((result) => {
-            // `job: true` answers at once, so a refusal or a crash only exists in the job record. Without
-            // following it the panel sat on 「正在启动…」 with the button disabled until someone reloaded.
             if (result.ok !== true || typeof result.jobId !== 'string') {
-              setState('stopped')
+              feed.setPhase('stopped')
               return
             }
-            const tick = () => fetch(JOB + '?id=' + encodeURIComponent(result.jobId), { headers: { accept: 'application/json' } })
-              .then((response) => response.json())
-              .then((state) => {
-                if (!mounted.current) return
-                const job = state.ok === true ? state.job : undefined
-                if (job === undefined) {
-                  setState('stopped')
-                  return
-                }
-                if (job.state === 'running') {
-                  setTimeout(tick, 1500)
-                  return
-                }
-                if (job.ok !== true) {
-                  setState('stopped')
-                  return
-                }
-                setTimeout(() => load(true), 500)
-              })
-              .catch(() => setState('stopped'))
-            tick()
+            followJob(result.jobId, (ok) => {
+              if (ok !== true) { feed.setPhase('stopped'); return }
+              // The port needs a moment to answer after the job reports success.
+              setTimeout(feed.refresh, 500)
+            })
           })
-          .catch(() => setState('stopped'))
+          .catch(() => feed.setPhase('stopped'))
       }
 
-      const openExternal = () => {
-        fetch(OPEN + 'console&launch=1', { method: 'POST', headers: { accept: 'application/json' } }).catch(() => undefined)
-      }
-
-      /**
-       * The desktop shell's guest-browser bridge, when this page is running inside it.
-       *
-       * An `<iframe>` to the console cannot work in the shell: its `will-frame-navigate` handler cancels
-       * every subframe navigation whose URL does not start with `dsh-app://app/`, before a request is made
-       * (measured; docs/reference/native-contracts.md §15). What does work is the shell's own guest lease —
-       * the mechanism its right-side browser is built on, exposed to this renderer as
-       * `window.dshDesktop.browser`. A lease is attached as a `<webview>`, which is a separate webContents
-       * rather than a subframe, so the frame gate is not in its path.
-       */
-      const guestBridge = (() => {
-        const host = typeof window === 'object' && window !== null ? window : undefined
-        const bridge = host === undefined ? undefined : host.dshDesktop?.browser
-        if (bridge === undefined || bridge === null) return undefined
-        return typeof bridge.acquire === 'function' && typeof bridge.release === 'function' ? bridge : undefined
-      })()
-      // A storage identity, not a path: the shell keeps one session partition per identity, so a fixed
-      // value means the console keeps its own cookies between openings and never shares them with the app.
-      const GUEST_WORKSPACE = 'dsh-hindsight-studio:console'
-      const [guest, setGuest] = useState({ state: 'idle' })
-      const guestElement = useRef(null)
-      const guestLease = useRef(undefined)
-      // Which lease has already been navigated. Without this the panel reloads the console on every
-      // re-render — and the panel re-reads its address every 8 seconds, so that is a page reload every 8
-      // seconds, wiping whatever the reader was looking at.
-      const guestLoaded = useRef(undefined)
-
-      /**
-       * Ask the shell for one guest, once the console is known to be up.
-       *
-       * Guarded by a ref rather than by the state alone: `useEffect` runs after every render, and a second
-       * acquire would leak a lease nobody releases. An aborted mount releases immediately — the shell
-       * refuses `will-attach-webview` for a lease it has already handed out, so a spent lease is unusable.
-       */
-      useEffect(() => {
-        if (guestBridge === undefined || state !== 'ready') return
-        if (guestLease.current !== undefined || guest.state !== 'idle') return
-        setGuest({ state: 'leasing' })
-        guestBridge.acquire(GUEST_WORKSPACE)
-          .then((reservation) => {
-            if (!mounted.current) {
-              Promise.resolve(guestBridge.release(reservation.lease)).catch(() => undefined)
-              return
-            }
-            guestLease.current = reservation.lease
-            setGuest({ state: 'ready', lease: reservation.lease, partition: reservation.partition })
-          })
-          .catch((error) => setGuest({ state: 'failed', error: String(error && error.message ? error.message : error) }))
-      })
-
-      /**
-       * Load the console into the attached guest.
-       *
-       * The element must attach with `src="about:blank#<lease>"` — that is what the shell's
-       * `will-attach-webview` matches on — so the real address is loaded afterwards, on `dom-ready`.
-       */
-      useEffect(() => {
-        const element = guestElement.current
-        if (element === null || element === undefined || guest.state !== 'ready' || typeof element.addEventListener !== 'function') return
-        // The address is part of the key, not just the lease: the panel re-reads it every 8 seconds because
-        // the console moves when the daemon restarts on another port, and an `iframe` followed that change
-        // through `src` alone. A guest has to be told, or it keeps rendering the dead address.
-        const target = guest.lease + '@' + url
-        if (guestLoaded.current === target) return
-        guestLoaded.current = target
-        // Two addresses that only differ by a locale path are the same page: the control plane rewrites
-        // `/dashboard` to `/en/dashboard` internally, and comparing the raw strings made that read as "not
-        // there yet" — one more navigation, then one more, and the content never settled.
-        const sameAddress = (left, right) => {
-          try {
-            const a = new URL(left)
-            const b = new URL(right)
-            return a.host === b.host && a.pathname === b.pathname
-          } catch {
-            return false
-          }
-        }
-        const loadConsole = () => {
-          if (typeof element.loadURL !== 'function') return
-          try {
-            const current = typeof element.getURL === 'function' ? String(element.getURL() ?? '') : ''
-            if (current !== '' && sameAddress(current, url)) return
-            Promise.resolve(element.loadURL(url)).catch(() => undefined)
-          } catch {
-            // A guest that is gone cannot navigate; the next mount asks for a fresh lease.
-          }
-        }
-        // `dom-ready` fires after EVERY navigation, so the listener is one-shot: leaving it in place made
-        // load → dom-ready → load → … run forever, and the panel's content pulsed instead of settling.
-        const onReady = () => {
-          element.removeEventListener('dom-ready', onReady)
-          loadConsole()
-        }
-        element.addEventListener('dom-ready', onReady)
-        loadConsole()
-        return () => element.removeEventListener('dom-ready', onReady)
-      })
-
-      // One release per lease, on unmount: the shell keeps the guest and its session alive until then.
-      useEffect(() => () => {
-        const lease = guestLease.current
-        if (lease === undefined || guestBridge === undefined) return
-        guestLease.current = undefined
-        Promise.resolve(guestBridge.release(lease)).catch(() => undefined)
-      }, [])
-
-      // Any optional Client service, read the way the host documents it: through `ctx.get`, never by listing
-      // it in `inject`. A service named there makes the whole plugin wait for it, so a page without the
-      // plugin manager would show nothing at all instead of this panel.
+      // Any optional Client service, read the way the host documents it: through `ctx.get`, never by
+      // listing it in `inject` — a service named there makes the whole plugin wait for it.
       const serviceOf = (name) => (ctx !== undefined && ctx !== null && typeof ctx.get === 'function' ? ctx.get(name) : undefined)
       const navigation = serviceOf('pluginNavigation')
       const layout = serviceOf('layout')
-      // Two ways to reach the Plugins page, in the order the plugin manager itself uses: open this bundle's
-      // detail page, else select the panel. Neither present means there is no page to go to, and a button
-      // that cannot do anything is worse than no button.
+      // Two ways to reach the Plugins page, in the order the plugin manager itself uses: open this
+      // bundle's detail page, else select the panel. Neither present means there is no page to go to, and
+      // a button that cannot do anything is worse than no button.
       const canOpenDetail = (navigation !== undefined && navigation !== null && typeof navigation.openBundle === 'function')
         || (layout !== undefined && layout !== null && typeof layout.selectPanel === 'function')
       const openDetail = () => {
@@ -3377,88 +3459,61 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // The same door the foot entry used: the right Sidebar's Browser tab. It throws on a page
-      // without a Session and when the browser entry is not composed, so the external browser is one
-      // failure away rather than the only option.
-      const openRight = () => {
-        if (url === '') { openExternal(); return }
-        const right = ctx !== undefined && ctx !== null && typeof ctx.get === 'function' ? ctx.get('sidebarRight') : undefined
-        if (right === null || right === undefined || typeof right.openTab !== 'function') { openExternal(); return }
-        try {
-          const answer = right.openTab('browser', { params: { url } })
-          if (answer !== null && typeof answer === 'object' && typeof answer.catch === 'function') answer.catch(() => openExternal())
-        } catch {
-          openExternal()
-        }
-      }
+      const shell = bridge !== undefined
+      const held = shell ? (guest.state === 'ready' ? guest : undefined) : undefined
+      // Inside the shell nothing can be shown until the guest exists; in a browser tab the address is
+      // enough, because a cross-origin frame is not blocked there.
+      const stage = shell
+        ? (held === undefined ? null : h('div', { className: 'hs-page-stage', hidden: feed.phase !== 'ready' },
+            h('webview', {
+              className: 'hs-page-frame hs-guest',
+              // eslint-disable-next-line react/no-unknown-property -- a shell-provided custom element
+              name: held.lease,
+              partition: held.partition,
+              allowpopups: '',
+              src: 'about:blank#' + held.lease,
+              ref: element,
+            })))
+        : (feed.url === '' ? null : h('div', { className: 'hs-page-stage', hidden: feed.phase !== 'ready' },
+            h('iframe', {
+              className: 'hs-page-frame',
+              src: feed.url,
+              title: t('panel.title'),
+              referrerPolicy: 'no-referrer',
+            })))
+      const shown = feed.phase === 'ready' && (shell === false || held !== undefined)
 
       return h('div', { className: 'hs-page' },
         h('div', { className: 'hs-page-head' },
           h('h2', { className: 'hs-page-title' }, t('panel.title')),
-          h('span', { className: 'hs-page-sub' },
-            state === 'ready' ? url
-              : state === 'absent' ? t('panel.absent')
-                : state === 'stopped' ? t('panel.stopped')
-                  : state === 'failed' ? t('panel.noUrl')
-                    : t('panel.loading')),
+          h('span', { className: 'hs-page-sub' }, consoleSubtitle(t, feed.phase, feed.url)),
           h('span', { className: 'hs-page-actions' },
-            h('button', { type: 'button', className: 'hs-small', onClick: () => setNonce(nonce + 1) }, t('panel.reload')),
-            h('button', { type: 'button', className: 'hs-small', onClick: openRight }, t('panel.rightTab')),
+            h('button', { type: 'button', className: 'hs-small', onClick: feed.refresh }, t('panel.reload')),
             h('button', { type: 'button', className: 'hs-small', onClick: openExternal }, t('panel.external')),
           ),
         ),
-        state === 'ready'
-          ? (guestBridge !== undefined
-              // Desktop shell: the console runs in a leased guest, which is a separate webContents and so
-              // never meets the shell's subframe gate. The address is loaded after attach, because the
-              // shell only approves a guest whose `src` is `about:blank#<lease>`.
-              ? (guest.state === 'ready'
-                  ? h('webview', {
-                    className: 'hs-page-frame hs-guest',
-                    // eslint-disable-next-line react/no-unknown-property -- a shell-provided custom element
-                    name: guest.lease,
-                    partition: guest.partition,
-                    allowpopups: '',
-                    src: 'about:blank#' + guest.lease,
-                    ref: guestElement,
-                  })
-                  : h('div', { className: 'hs-empty' },
-                    h('p', { className: 'hs-verdict' },
-                      guest.state === 'failed'
-                        ? t('panel.guestFailed') + (typeof guest.error === 'string' && guest.error !== '' ? ' · ' + guest.error : '')
-                        : t('panel.guestLeasing'))))
-              // Browser tab: nothing blocks a cross-origin frame there, and the control plane is the richer
-              // page, so it keeps the plain frame.
-              : h('iframe', {
-                className: 'hs-page-frame',
-                src: url,
-                title: t('panel.title'),
-                referrerPolicy: 'no-referrer',
-              }))
+        stage,
+        shown === true
+          ? null
           : h('div', { className: 'hs-empty' },
-            h('p', { className: 'hs-verdict' },
-              state === 'absent' ? t('panel.absentHint')
-                : state === 'stopped' ? t('panel.stoppedHint')
-                  : state === 'failed' ? t('panel.noUrlHint')
-                    : t('panel.loading')),
-            state === 'stopped' || state === 'starting'
+            h('p', { className: 'hs-verdict' }, consoleHint(t, feed.phase, shell ? guest : undefined)),
+            feed.phase === 'stopped' || feed.phase === 'starting'
               ? h('div', { className: 'hs-empty-actions' },
                 h('button', {
                   type: 'button',
                   className: 'hs-save',
-                  disabled: state === 'starting',
+                  disabled: feed.phase === 'starting',
                   onClick: startConsole,
-                }, t(state === 'starting' ? 'panel.starting' : 'panel.start')),
-                // The panel already says the engine is there and the console is not; the next thing a reader
-                // needs is the Components row that starts it, and making them hunt for that page by hand was
-                // the gap. Placed second so the primary action keeps the leading position.
+                }, t(feed.phase === 'starting' ? 'panel.starting' : 'panel.start')),
+                // The panel already says the engine is there and the console is not; the next thing a
+                // reader needs is the Components row that starts it, and making them hunt for that page
+                // by hand was the gap. Placed second so the primary action keeps the leading position.
                 canOpenDetail
                   ? h('button', { type: 'button', className: 'hs-small', onClick: openDetail }, t('panel.openDetail'))
                   : null)
               : null),
       )
     }
-
 
     /**
      * Whether a detail page belongs to this plugin, and is switched on.

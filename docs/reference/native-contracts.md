@@ -92,7 +92,7 @@ interface SubprocessSpawnSpec {
 `storageDomain.open(spec)`（zod schema 描述表结构，`global` 存单值、`tables` 存记录），
 调用方自己 `close()`。仅需「上次启动结果」这类单值时可只开一个 domain 的 `global`。
 
-## 6. 侧边浏览器
+## 6. 侧边浏览器（0.8.99 起本插件不再使用，保留作对照）
 
 `ctx.sidebarRight`（`@deepseek-ai/dsh-client-ui-sidebar-right/README.md`）：
 
@@ -315,10 +315,40 @@ window.webContents.on("will-frame-navigate", (event) => {
 | `iframe` 嵌控制台（`http://127.0.0.1:19077/dashboard`） | ❌ | 白名单外 |
 | 同源反代后再嵌（`http://127.0.0.1:<dsh端口>/hindsight/console/…`） | ❌ | 仍不以 `dsh-app://app/` 开头 |
 | `srcdoc` / `blob:` 塞整页 | ⚠️ 技术上不被拦，但不可用 | 页面失去自己的 origin：相对资源、RSC 载荷、cookie 全废 |
-| 顶层导航（右侧 Browser 标签、外部浏览器） | ✅ | 不是子框架 |
+| 顶层导航（外部浏览器） | ✅ | 不是子框架 |
+| 外壳自己的 guest 租约（`<webview>`） | ✅ | 独立 webContents，不走子框架那道闸，见下 |
 
-**所以插件不要试图在桌面壳里内嵌任何外部页面**；要展示就给顶层导航入口。判定当前是否在壳里：
-`location.protocol === 'dsh-app:'`（浏览器标签页是 `http://127.0.0.1:<port>`），辅以 `window.desktopNext`。
+### 唯一进得去的路：租借外壳的 guest（0.8.97 起）
+
+外壳把右侧浏览器用的那套租约公开给渲染进程（preload 的 `createDesktopBrowserBridge()`）：
+
+```js
+const bridge = window.dshDesktop?.browser                     // 可选：浏览器标签页里没有
+const { lease, partition } = await bridge.acquire(workspace)  // workspace 是会话身份，不是路径
+await bridge.release(lease)                                   // 卸载时必须还
+```
+
+挂载方式（三条属性缺一不可，`app.asar/lib/browser-guests-*.js:111-136`）：
+
+```js
+<webview src={'about:blank#' + lease} name={lease} partition={partition} allowpopups="" />
+```
+
+- `src` 必须**恰好**是 `about:blank#<lease>`：主进程从 `src` 里切出租约号，再比对 owner 与
+  `partition`；对不上就 `preventDefault()`，guest 根本不会出现；
+- 挂上之后才 `loadURL(真实地址)`——顺序反了会被拒（先 attach，再导航）；
+- 租约**一次性**：主进程批准挂载时打 `lease.attached = true`，同一个租约之后再挂一律
+  `preventDefault()`（`browser-guests-*.js:114,118`）。所以面板只能**隐藏** guest，不能
+  「卸载再挂」；点「刷新」要重载内容，就用 `element.reload()`，不是重新申请租约；
+- guest 的主框架导航仍受 `allowedNavigation` 限制：只放行 http/https、无凭据、且不是应用自身 host
+  ——`127.0.0.1:19077` 合法；
+- guest 被强制加固：`contextIsolation` 与 `sandbox` 开、`nodeIntegration` 关、
+  `disableDialogs: true`、下载一律取消、权限请求一律拒、`window.open` 改成
+  `browserOpenRequested` 事件。页面里依赖 `alert/confirm` 的操作在壳里不会有对话框。
+
+判定当前是否在壳里：`window.dshDesktop?.browser` 存在即可（浏览器标签页里没有这个桥），
+不要用 `location.protocol` 猜。
+
 
 ### 一条要更正的旧推断
 
