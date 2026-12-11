@@ -3192,3 +3192,26 @@ lease.attached = true;
 ### 生效
 
 只改 `client.js`、门禁与文档：**刷新页面即可**，不用重启实例。
+
+### 发布（2026-12-12）
+
+- GitHub：7 个 commit 推到 `main`（`dcfdb6d..e4c4dd1`），`ci` run **48897903076** 三腿全绿
+  （ubuntu-node18 / ubuntu-node22 / windows-node22）；annotated tag `v0.8.99`（`27ec9c8` → `e4c4dd1`）
+  触发 `publish` run **48898378515**，日志含 `Publishing to https://registry.npmjs.org/` 与
+  `Provenance statement published to transparency log … logIndex=4355808558`；
+  Release 在 `releases/tag/v0.8.99`。
+- npm：版本端点 200；`_npmUser` = `GitHub Actions`（`npm-oidc-no-reply@github.com`，走 OIDC 而非 token）、
+  `gitHead` = `e4c4dd1`、`shasum` = `38f35cb2…`、`dist-tags.latest` = `0.8.99`、
+  `dist.attestations.provenance` = SLSA v1、`fileCount` 39、`unpackedSize` 868839。
+- 包内自检（**解包后跑门**，仓库里绿不算）：registry tarball 与本机 `npm pack` 的 sha1 与 registry
+  `shasum` 一致（`38f35cb2c468dbc7463c9659ebac0b536ac38a1f`），`node --check` 两个半边通过，
+  六道门 exit=0。包内是 18 篇文档而不是仓库里的 19 篇——`docs-private/` 不随包发，这正是 0.8.93
+  那条死链教训的现役判据。
+- 传播延迟实测：`/<version>` 元数据第 5 次轮询（约 1 分钟）就 200，tarball 到第 13 次（约 4 分钟）
+  才 200。两个端点不同步，别拿一个判另一个。
+- 市场侧：本插件不在任何「收录制」市场里——本机配置的索引 `kingcharleslzy-ai/dsh-purge` 只收其自有
+  3 条（`plugin_market query=hindsight` 返回 0 条），分发靠 npm + GitHub topic `dsh-plugin` 的自动收录
+  （`unStone/dsh-xray` 已生成 `docs/p/xinspark__dsh-hindsight-studio.html`）。按 MAINTAINING §4 第 6 条，
+  条目只在功能描述 / 仓库地址变化时更新；`git diff v0.8.93..HEAD -- package.json` 只有 `version` 一行，
+  所以这一侧是**无需提交**，不是「没做」。
+
