@@ -422,17 +422,25 @@ const render = (label, component, props) => {
  * loaded card is about. Draining the microtask queue between the two passes is enough: the fetch stub
  * resolves immediately, and the hook slots keep what the setters stored.
  */
-const renderAfterFlush = async (label, component, props) => {
+const renderAfterFlush = async (label, component, props, hops = 1) => {
   render(label, component, props)
-  for (let tick = 0; tick < 8; tick += 1) await Promise.resolve()
-  hookIndex = 0
-  stateDirty = false
-  try {
-    return component({ t, ...props })
-  } catch (error) {
-    fail(`${label} threw on its second pass: ${error.message}`)
-    return undefined
+  // `hops` is the number of async settlements to wait for, not a style knob: one panel needs two of them
+  // (fetch the address, then ask the shell for a guest lease), and with a single hop the second one lands
+  // after the last render and its branch is never painted — the assertion would pass on a tree that has
+  // not finished deciding.
+  let node
+  for (let hop = 0; hop < hops; hop += 1) {
+    for (let tick = 0; tick < 8; tick += 1) await Promise.resolve()
+    hookIndex = 0
+    stateDirty = false
+    try {
+      node = component({ t, ...props })
+    } catch (error) {
+      fail(`${label} threw on a later pass: ${error.message}`)
+      return undefined
+    }
   }
+  return node
 }
 
 if (rowRegistration) {
@@ -589,66 +597,75 @@ if (mainRegistration) {
   Object.assign(openFixture, { running: true, url: 'http://127.0.0.1:19077/dashboard' })
 }
 
-// --- the desktop shell gets a route, not a blank rectangle ------------------
-// Measured on this machine: inside the shell the frame fetches the console document (there is a live
-// connection to its port) yet paints nothing, while the same address renders in Edge. The shell serves its
-// pages from `dsh-app://`, a browser tab from `http://127.0.0.1:<port>`, so the panel picks a top-level
-// navigation there instead of an iframe. Both branches are asserted, because "never frame it" and "always
-// frame it" are each a different regression.
+// --- the desktop shell embeds through a guest lease, not a frame -------------
+// The shell cancels every subframe navigation outside `dsh-app://app/` before a request is made, so an
+// <iframe> there is a blank rectangle by construction. What survives is the shell's own guest lease — the
+// mechanism its right-side browser is built on — attached as a <webview>. Both branches are asserted,
+// because "frame it anyway" (blank) and "never use the guest" (losing the console in the shell) are each a
+// different regression, and the guest branch also pins the three attributes the shell matches on.
 if (mainRegistration) {
-  const hasClass = (node, className, budget = 0) => {
-    if (budget > 4000 || node === null || node === undefined) return false
-    if (Array.isArray(node)) return node.some((child) => hasClass(child, className, budget + 1))
-    if (typeof node !== 'object') return false
-    if (node.props !== undefined) {
-      if (node.props.className === className) return true
-      return hasClass(node.props.children, className, budget + 1)
-    }
-    return false
-  }
-  // The frame's address is the whole point of this block, so the assertion reads it rather than only
-  // checking that a frame exists.
-  const frameSrcOf = (node, budget = 0) => {
+  const findNode = (node, predicate, budget = 0) => {
     if (budget > 4000 || node === null || node === undefined) return undefined
     if (Array.isArray(node)) {
       for (const child of node) {
-        const found = frameSrcOf(child, budget + 1)
+        const found = findNode(child, predicate, budget + 1)
         if (found !== undefined) return found
       }
       return undefined
     }
     if (typeof node !== 'object' || node.props === undefined) return undefined
-    if (node.props.className === 'hs-page-frame') return node.props.src
-    return frameSrcOf(node.props.children, budget + 1)
+    if (predicate(node)) return node
+    return findNode(node.props.children, predicate, budget + 1)
   }
 
-  window_.location = { protocol: 'dsh-app:' }
-  const shellView = await renderAfterFlush('main console shell', mainRegistration.component, { ctx })
-  const shellSrc = frameSrcOf(shellView)
-  // The shell cancels every subframe navigation outside `dsh-app://app/`, so the frame must point at the
-  // Host's own page — the upstream control plane there is a blank rectangle by construction.
-  if (shellSrc !== '/hindsight/console') {
-    fail(`the desktop shell framed ${JSON.stringify(shellSrc)}, not the Host's own console page`)
-  }
-  const shellText = paintText(shellView).join(' ')
-  if (!shellText.includes('panel.shellHint')) {
-    fail('the shell did not say that the frame is the plugin’s own page')
+  // A stand-in for the shell's bridge: the real one is acquired over IPC, which this gate cannot speak.
+  const released = []
+  const acquired = []
+  window_.dshDesktop = {
+    browser: {
+      acquire: (workspace) => {
+        acquired.push(workspace)
+        return Promise.resolve({ lease: 'lease-test-1', partition: 'dsh-sidebar-browser-test' })
+      },
+      release: (lease) => {
+        released.push(lease)
+        return Promise.resolve()
+      },
+    },
   }
 
-  // The browser tab keeps the inline view: that is the case the frame was built for, and the report from
-  // this machine is that it works there.
-  window_.location = { protocol: 'http:' }
+  const guestView = await renderAfterFlush('main console guest', mainRegistration.component, { ctx }, 3)
+  const webview = findNode(guestView, (node) => node.type === 'webview')
+  if (webview === undefined) {
+    fail('the desktop shell drew no webview guest for the console')
+  } else {
+    if (webview.props.name !== 'lease-test-1') {
+      fail(`the guest was named ${JSON.stringify(webview.props.name)}, not the lease the shell issued`)
+    }
+    if (webview.props.partition !== 'dsh-sidebar-browser-test') {
+      fail(`the guest used partition ${JSON.stringify(webview.props.partition)}, not the approved one`)
+    }
+    // The shell approves an attach only for `about:blank#<lease>`; the console loads afterwards.
+    if (webview.props.src !== 'about:blank#lease-test-1') {
+      fail(`the guest's attach URL was ${JSON.stringify(webview.props.src)}, which the shell refuses`)
+    }
+  }
+  if (acquired.length !== 1) {
+    fail(`the panel asked the shell for ${acquired.length} guests, expected exactly 1 (each lease is released on unmount)`)
+  }
+  if (findNode(guestView, (node) => node.props !== undefined && node.props.className === 'hs-page-frame') !== undefined) {
+    fail('the desktop shell also drew an iframe, which it can never render')
+  }
+
+  // Outside the shell there is no bridge, and the plain frame is correct there.
+  delete window_.dshDesktop
   const webView = await renderAfterFlush('main console web', mainRegistration.component, { ctx })
-  const webSrc = frameSrcOf(webView)
-  if (!hasClass(webView, 'hs-page-frame')) {
+  const frame = findNode(webView, (node) => node.props !== undefined && node.props.className === 'hs-page-frame')
+  if (frame === undefined) {
     fail('the console panel dropped the frame outside the desktop shell')
+  } else if (frame.props.src !== 'http://127.0.0.1:19077/dashboard') {
+    fail(`a browser tab framed ${JSON.stringify(frame.props.src)}, not the upstream control plane`)
   }
-  // …and outside the shell it is still the upstream control plane, which is the richer page and renders
-  // fine in a browser tab.
-  if (webSrc !== 'http://127.0.0.1:19077/dashboard') {
-    fail(`a browser tab framed ${JSON.stringify(webSrc)}, not the upstream control plane`)
-  }
-  delete window_.location
 }
 
 // --- handlers that call a name the file never defined -----------------------
@@ -803,10 +820,6 @@ const allowed = new Set([
   // Address resolution for a page the Host owns. It writes nothing; the launch variant only asks the
   // Host to open a window, which is why a renderer popup is never used.
   '/hindsight/open',
-  // Not a request the Client half makes: it is the frame's address inside the desktop shell, where the
-  // upstream control plane can never be framed (the shell cancels such navigations). Listed here because
-  // this gate's rule is "every '/hindsight/…' literal the Client half declares is known and allowed".
-  '/hindsight/console',
 ])
 for (const url of fetched) {
   if (!allowed.has(url.split('?')[0])) fail(`an unexpected endpoint was probed: ${url}`)

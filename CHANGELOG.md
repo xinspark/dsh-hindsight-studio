@@ -3005,3 +3005,61 @@ return forwardWebRequest(request, auth.url, auth.cookie, auth.token);   // 其�
 
 Host 与 Client 都改了：**重启实例**。
 
+## 0.8.97 — 只走租借 webview，壳里嵌的是完整控制台
+
+0.8.96 在壳里嵌的是插件自建的一页。这一版按所有者要求改回单一做法：**壳里租借一个 guest，嵌完整控制台**，
+自建页整条移除（路由、构建器、断言都不留）。
+
+### 为什么这条能过壳的门槛
+
+外壳的 `will-frame-navigate` 只放行 `dsh-app://app/` 开头的子框架；但 `<webview>` 不是子框架，它是独立的
+webContents，根本不走那条闸门。而外壳把租借能力公开给了渲染进程——它的右侧浏览器就是同一个客户端模块：
+
+```ts
+export interface DesktopBrowserBridge {
+  acquire(workspace: string): Promise<DesktopBrowserReservation>   // { lease, partition }
+  release(lease: DesktopBrowserLeaseId): Promise<void>
+  onOpenRequested(lease, listener: (url: string) => void): () => void
+}
+```
+
+主进程那一侧只要求 `assertSender(event, mainWindow, APP_URL)`，而插件的客户端半正跑在那个窗口里，所以能拿到
+租约；挂载时 `will-attach-webview` 要求四件事同时对得上：`src` 以 `about:blank#<lease>` 开头、租约存在、
+owner 是同一个窗口、`partition` 与租约一致。满足后外壳还会强制加固这个 guest（sandbox / contextIsolation /
+nodeIntegration:false / 禁用 dialog / 不转发 referrer），这些我们改不了也不需要改。
+
+### 实现要点
+
+1. `acquire('dsh-hindsight-studio:console')` 拿 `{ lease, partition }`；`workspace` 只是"按身份复用同一会话
+   分区"的键，固定值让控制台的 cookie 在多次打开之间保持、且与主窗口隔离；
+2. 渲染 `<webview name=lease partition=partition allowpopups src="about:blank#<lease>">`；
+3. `dom-ready` 之后再 `loadURL(控制台地址)`——**先 attach 再导航**，顺序反了会被 `will-attach-webview` 拒；
+4. 组件卸载 `release(lease)`；挂载中途被取消也要立刻释放（外壳不会再放行一个已发出的租约）；
+5. **按租约去重加载**：那个 effect 没有依赖数组，而面板每 8 秒复读一次地址，不设守卫就是每 8 秒重载一次
+   控制台，把读者正在看的页面冲掉。
+
+网页端（浏览器标签页）没有这个桥，仍用 `<iframe>` 嵌同一个地址——那边本来就没有闸门。
+
+### 判据（变异验证，下面是变异后的真实失败文本）
+
+| 变异 | 门禁报出的原文 |
+| --- | --- |
+| 壳里仍画 iframe | `the desktop shell drew no webview guest for the console` |
+| 非壳也去租借 | `the console panel dropped the frame outside the desktop shell` |
+| attach 地址直接用真地址 | `the guest's attach URL was "http://127.0.0.1:19077/dashboard", which the shell refuses` |
+
+另外把门禁的渲染辅助改了：`renderAfterFlush` 原来的固定"放一次微任务"只够一跳，而这个面板要两跳（取地址
+→ 申请租约）。第二跳会落到最后一次渲染之后，断言就会在一个**还没决定完的树**上通过。现在用 `hops` 参数显式
+声明要等几次异步落地，租借这条用 3 跳。
+
+### 一条门禁没覆盖的（如实记）
+
+"按租约只加载一次"这条不能被现有门禁证伪：门禁的 DOM 桩没有 ref 赋值，`guestElement.current` 拿不到元素，
+那段 effect 在桩里直接返回。它由实机验证（看一眼控制台在面板里是否稳定、不被 8 秒复读打断）。
+
+六门全绿（22 schema 叶子、6 个可写路径、24 个 Host 码、19 篇文档）。
+
+### 生效
+
+只改了 `client.js` 与门禁：**刷新页面即可**，不用重启实例。
+

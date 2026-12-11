@@ -433,22 +433,6 @@ try {
   fail(`outdated rule: ${error.message}`)
 }
 
-// 10c — the first-party console page the desktop shell frames instead of the upstream control plane.
-try {
-  const html = mod.consolePageHtml()
-  assert.ok(typeof html === 'string' && html.length > 2000, 'the console page is a real document')
-  assert.ok(html.startsWith('<!doctype html>'), 'the console page is a complete HTML document')
-  // It must talk to the same-origin proxy: that is the only way its data calls survive inside the shell.
-  assert.ok(html.includes("'/hindsight/daemon'"), "the page reads data through /hindsight/daemon")
-  // Memory text is arbitrary and must never be parsed as markup. `textContent` is the whole guard.
-  assert.ok(!html.includes('innerHTML'), 'the page must not assign innerHTML anywhere')
-  assert.ok(html.includes('textContent'), 'the page writes bank text through textContent')
-  // No external origins: the shell cancels cross-origin subframes and the CSP is `connect-src 'self'`,
-  // so a reference to another host would be dead weight at best and a silent half-render at worst.
-  assert.ok(!/https?:\/\//.test(html), 'the page references no external origin')
-} catch (error) {
-  fail(`console page: ${error.message}`)
-}
 
 // 11 — the bundled-PostgreSQL version parser: pg0's `start --help` is the only place it is written.
 try {

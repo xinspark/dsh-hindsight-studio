@@ -56,15 +56,6 @@ window.__ModuleLoader__.load({
     const PREREQS = '/hindsight/prereqs'
     /** The two managed components: install state, versions, paths, and their verbs. */
     const COMPONENTS = '/hindsight/components'
-    /**
-     * The Host's own memory browser, used as the frame's address inside the desktop shell.
-     *
-     * The shell cancels every subframe navigation outside `dsh-app://app/` before a request is made, so
-     * the upstream control plane cannot be framed there — but this path is on the Host itself, which the
-     * shell forwards, so it can. In a browser tab the control plane keeps the frame, because nothing
-     * blocks it there.
-     */
-    const SELF_CONSOLE = '/hindsight/console'
     /** Eight official locales; the client dictionary must carry the same keys in each. */
     const LANGS = ['zh', 'en', 'ja', 'de', 'es', 'fr', 'pt', 'ru']
     /**
@@ -228,7 +219,8 @@ window.__ModuleLoader__.load({
       'panel.start': '启动控制台',
       'panel.starting': '正在启动…',
       'panel.openDetail': '前往插件详情页',
-      'panel.shellHint': '桌面壳里内嵌的是插件自带的浏览页；要完整控制面用「右侧标签打开」',
+      'panel.guestLeasing': '正在向桌面壳申请内嵌…',
+      'panel.guestFailed': '内嵌失败（可以先用上方「右侧标签打开」）',
       'panel.reload': '刷新',
       'panel.rightTab': '右侧标签打开',
       'panel.external': '外部浏览器',
@@ -592,7 +584,8 @@ window.__ModuleLoader__.load({
       'panel.start': 'Start console',
       'panel.starting': 'Starting…',
       'panel.openDetail': 'Open the plugin page',
-      'panel.shellHint': 'Framed here is the plugin’s own browser page; use Open in a right-side tab for the full control plane',
+      'panel.guestLeasing': 'Asking the desktop shell for an embedded view…',
+      'panel.guestFailed': 'Embedding failed (the right-side tab above still works)',
       'panel.reload': 'Reload',
       'panel.rightTab': 'Open in a right-side tab',
       'panel.external': 'External browser',
@@ -935,6 +928,7 @@ window.__ModuleLoader__.load({
 .hs-page-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--dsw-alias-label-tertiary)}
 .hs-page-actions{display:flex;align-items:center;gap:14px;margin-left:auto}
 .hs-page-frame{flex:1;min-height:360px;width:100%;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2)}
+.hs-page-frame.hs-guest{display:flex}
 .hs-empty{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:18px 2px;min-width:0}
 @media(max-width:440px){.hs-facts > div{grid-template-columns:1fr;gap:2px}}
 `
@@ -3249,28 +3243,90 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Whether this page is the desktop shell rather than a browser tab.
+       * The desktop shell's guest-browser bridge, when this page is running inside it.
        *
-       * In the shell the console is a blank rectangle: the frame does fetch the document (a live connection
-       * to the console port is open while it shows nothing) but the page paints nothing there, while the
-       * very same address renders normally in Edge. The two origins differ: the shell serves its pages from
-       * `dsh-app://`, a browser tab from `http://127.0.0.1:<port>`. Rather than leave a blank void, the
-       * shell gets the route that is a top-level navigation, which is not subject to whatever blocks the
-       * frame.
-       *
-       * `desktopNext` is the second signal on purpose: it is the bridge the official desktop plugin reads,
-       * and an opaque `location` (which some sandboxed frames report) must not turn the answer into a no.
+       * An `<iframe>` to the console cannot work in the shell: its `will-frame-navigate` handler cancels
+       * every subframe navigation whose URL does not start with `dsh-app://app/`, before a request is made
+       * (measured; docs/reference/native-contracts.md §15). What does work is the shell's own guest lease —
+       * the mechanism its right-side browser is built on, exposed to this renderer as
+       * `window.dshDesktop.browser`. A lease is attached as a `<webview>`, which is a separate webContents
+       * rather than a subframe, so the frame gate is not in its path.
        */
-      const shellPage = (() => {
+      const guestBridge = (() => {
         const host = typeof window === 'object' && window !== null ? window : undefined
-        if (host === undefined) return false
-        try {
-          if (host.location !== undefined && host.location !== null && host.location.protocol === 'dsh-app:') return true
-        } catch {
-          // An opaque location throws on access; the bridge below still answers.
-        }
-        return host.desktopNext !== undefined && host.desktopNext !== null
+        const bridge = host === undefined ? undefined : host.dshDesktop?.browser
+        if (bridge === undefined || bridge === null) return undefined
+        return typeof bridge.acquire === 'function' && typeof bridge.release === 'function' ? bridge : undefined
       })()
+      // A storage identity, not a path: the shell keeps one session partition per identity, so a fixed
+      // value means the console keeps its own cookies between openings and never shares them with the app.
+      const GUEST_WORKSPACE = 'dsh-hindsight-studio:console'
+      const [guest, setGuest] = useState({ state: 'idle' })
+      const guestElement = useRef(null)
+      const guestLease = useRef(undefined)
+      // Which lease has already been navigated. Without this the panel reloads the console on every
+      // re-render — and the panel re-reads its address every 8 seconds, so that is a page reload every 8
+      // seconds, wiping whatever the reader was looking at.
+      const guestLoaded = useRef(undefined)
+
+      /**
+       * Ask the shell for one guest, once the console is known to be up.
+       *
+       * Guarded by a ref rather than by the state alone: `useEffect` runs after every render, and a second
+       * acquire would leak a lease nobody releases. An aborted mount releases immediately — the shell
+       * refuses `will-attach-webview` for a lease it has already handed out, so a spent lease is unusable.
+       */
+      useEffect(() => {
+        if (guestBridge === undefined || state !== 'ready') return
+        if (guestLease.current !== undefined || guest.state !== 'idle') return
+        setGuest({ state: 'leasing' })
+        guestBridge.acquire(GUEST_WORKSPACE)
+          .then((reservation) => {
+            if (!mounted.current) {
+              Promise.resolve(guestBridge.release(reservation.lease)).catch(() => undefined)
+              return
+            }
+            guestLease.current = reservation.lease
+            setGuest({ state: 'ready', lease: reservation.lease, partition: reservation.partition })
+          })
+          .catch((error) => setGuest({ state: 'failed', error: String(error && error.message ? error.message : error) }))
+      })
+
+      /**
+       * Load the console into the attached guest.
+       *
+       * The element must attach with `src="about:blank#<lease>"` — that is what the shell's
+       * `will-attach-webview` matches on — so the real address is loaded afterwards, on `dom-ready`.
+       */
+      useEffect(() => {
+        const element = guestElement.current
+        if (element === null || element === undefined || guest.state !== 'ready' || typeof element.addEventListener !== 'function') return
+        // The address is part of the key, not just the lease: the panel re-reads it every 8 seconds because
+        // the console moves when the daemon restarts on another port, and an `iframe` followed that change
+        // through `src` alone. A guest has to be told, or it keeps rendering the dead address.
+        const target = guest.lease + '@' + url
+        if (guestLoaded.current === target) return
+        guestLoaded.current = target
+        const loadConsole = () => {
+          if (typeof element.loadURL !== 'function') return
+          try {
+            Promise.resolve(element.loadURL(url)).catch(() => undefined)
+          } catch {
+            // A guest that is gone cannot navigate; the next mount asks for a fresh lease.
+          }
+        }
+        element.addEventListener('dom-ready', loadConsole)
+        loadConsole()
+        return () => element.removeEventListener('dom-ready', loadConsole)
+      })
+
+      // One release per lease, on unmount: the shell keeps the guest and its session alive until then.
+      useEffect(() => () => {
+        const lease = guestLease.current
+        if (lease === undefined || guestBridge === undefined) return
+        guestLease.current = undefined
+        Promise.resolve(guestBridge.release(lease)).catch(() => undefined)
+      }, [])
 
       // Any optional Client service, read the way the host documents it: through `ctx.get`, never by listing
       // it in `inject`. A service named there makes the whole plugin wait for it, so a page without the
@@ -3320,7 +3376,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'hs-page-head' },
           h('h2', { className: 'hs-page-title' }, t('panel.title')),
           h('span', { className: 'hs-page-sub' },
-            state === 'ready' ? (shellPage ? t('panel.shellHint') : url)
+            state === 'ready' ? url
               : state === 'absent' ? t('panel.absent')
                 : state === 'stopped' ? t('panel.stopped')
                   : state === 'failed' ? t('panel.noUrl')
@@ -3332,14 +3388,33 @@ window.__ModuleLoader__.load({
           ),
         ),
         state === 'ready'
-          ? h('iframe', {
-            className: 'hs-page-frame',
-            // Inside the shell this is the Host's own page (same origin, allowed through the shell's
-            // frame gate); in a browser tab it stays the upstream control plane, which renders there.
-            src: shellPage ? SELF_CONSOLE : url,
-            title: t('panel.title'),
-            referrerPolicy: 'no-referrer',
-          })
+          ? (guestBridge !== undefined
+              // Desktop shell: the console runs in a leased guest, which is a separate webContents and so
+              // never meets the shell's subframe gate. The address is loaded after attach, because the
+              // shell only approves a guest whose `src` is `about:blank#<lease>`.
+              ? (guest.state === 'ready'
+                  ? h('webview', {
+                    className: 'hs-page-frame hs-guest',
+                    // eslint-disable-next-line react/no-unknown-property -- a shell-provided custom element
+                    name: guest.lease,
+                    partition: guest.partition,
+                    allowpopups: '',
+                    src: 'about:blank#' + guest.lease,
+                    ref: guestElement,
+                  })
+                  : h('div', { className: 'hs-empty' },
+                    h('p', { className: 'hs-verdict' },
+                      guest.state === 'failed'
+                        ? t('panel.guestFailed') + (typeof guest.error === 'string' && guest.error !== '' ? ' · ' + guest.error : '')
+                        : t('panel.guestLeasing'))))
+              // Browser tab: nothing blocks a cross-origin frame there, and the control plane is the richer
+              // page, so it keeps the plain frame.
+              : h('iframe', {
+                className: 'hs-page-frame',
+                src: url,
+                title: t('panel.title'),
+                referrerPolicy: 'no-referrer',
+              }))
           : h('div', { className: 'hs-empty' },
             h('p', { className: 'hs-verdict' },
               state === 'absent' ? t('panel.absentHint')
