@@ -584,7 +584,9 @@ if (mainRegistration) {
   if (paintText(alone).includes('panel.openDetail')) {
     fail('the console panel drew a plugin-page button with no way to reach a Plugins page')
   }
-  Object.assign(openFixture, { running: true })
+  // Restore the address as well: the stopped fixture above used a bare origin, and leaving it behind made
+  // the shell assertions read a URL this gate never meant to assert against.
+  Object.assign(openFixture, { running: true, url: 'http://127.0.0.1:19077/dashboard' })
 }
 
 // --- the desktop shell gets a route, not a blank rectangle ------------------
@@ -604,22 +606,47 @@ if (mainRegistration) {
     }
     return false
   }
+  // The frame's address is the whole point of this block, so the assertion reads it rather than only
+  // checking that a frame exists.
+  const frameSrcOf = (node, budget = 0) => {
+    if (budget > 4000 || node === null || node === undefined) return undefined
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const found = frameSrcOf(child, budget + 1)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    if (typeof node !== 'object' || node.props === undefined) return undefined
+    if (node.props.className === 'hs-page-frame') return node.props.src
+    return frameSrcOf(node.props.children, budget + 1)
+  }
 
   window_.location = { protocol: 'dsh-app:' }
   const shellView = await renderAfterFlush('main console shell', mainRegistration.component, { ctx })
-  if (hasClass(shellView, 'hs-page-frame')) {
-    fail('the console panel still framed the console inside the desktop shell, where it paints nothing')
+  const shellSrc = frameSrcOf(shellView)
+  // The shell cancels every subframe navigation outside `dsh-app://app/`, so the frame must point at the
+  // Host's own page — the upstream control plane there is a blank rectangle by construction.
+  if (shellSrc !== '/hindsight/console') {
+    fail(`the desktop shell framed ${JSON.stringify(shellSrc)}, not the Host's own console page`)
   }
   const shellText = paintText(shellView).join(' ')
-  if (!shellText.includes('panel.shellHint')) fail('the shell said nothing about why the page is not embedded')
-  if (!shellText.includes('panel.rightTab')) fail('the shell offered no top-level route to the console')
+  if (!shellText.includes('panel.shellHint')) {
+    fail('the shell did not say that the frame is the plugin’s own page')
+  }
 
   // The browser tab keeps the inline view: that is the case the frame was built for, and the report from
   // this machine is that it works there.
   window_.location = { protocol: 'http:' }
   const webView = await renderAfterFlush('main console web', mainRegistration.component, { ctx })
+  const webSrc = frameSrcOf(webView)
   if (!hasClass(webView, 'hs-page-frame')) {
-    fail('the console panel dropped the inline frame outside the desktop shell')
+    fail('the console panel dropped the frame outside the desktop shell')
+  }
+  // …and outside the shell it is still the upstream control plane, which is the richer page and renders
+  // fine in a browser tab.
+  if (webSrc !== 'http://127.0.0.1:19077/dashboard') {
+    fail(`a browser tab framed ${JSON.stringify(webSrc)}, not the upstream control plane`)
   }
   delete window_.location
 }
@@ -776,6 +803,10 @@ const allowed = new Set([
   // Address resolution for a page the Host owns. It writes nothing; the launch variant only asks the
   // Host to open a window, which is why a renderer popup is never used.
   '/hindsight/open',
+  // Not a request the Client half makes: it is the frame's address inside the desktop shell, where the
+  // upstream control plane can never be framed (the shell cancels such navigations). Listed here because
+  // this gate's rule is "every '/hindsight/…' literal the Client half declares is known and allowed".
+  '/hindsight/console',
 ])
 for (const url of fetched) {
   if (!allowed.has(url.split('?')[0])) fail(`an unexpected endpoint was probed: ${url}`)

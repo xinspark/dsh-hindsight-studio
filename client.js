@@ -56,6 +56,15 @@ window.__ModuleLoader__.load({
     const PREREQS = '/hindsight/prereqs'
     /** The two managed components: install state, versions, paths, and their verbs. */
     const COMPONENTS = '/hindsight/components'
+    /**
+     * The Host's own memory browser, used as the frame's address inside the desktop shell.
+     *
+     * The shell cancels every subframe navigation outside `dsh-app://app/` before a request is made, so
+     * the upstream control plane cannot be framed there — but this path is on the Host itself, which the
+     * shell forwards, so it can. In a browser tab the control plane keeps the frame, because nothing
+     * blocks it there.
+     */
+    const SELF_CONSOLE = '/hindsight/console'
     /** Eight official locales; the client dictionary must carry the same keys in each. */
     const LANGS = ['zh', 'en', 'ja', 'de', 'es', 'fr', 'pt', 'ru']
     /**
@@ -219,7 +228,7 @@ window.__ModuleLoader__.load({
       'panel.start': '启动控制台',
       'panel.starting': '正在启动…',
       'panel.openDetail': '前往插件详情页',
-      'panel.shellHint': '桌面壳里内嵌这块页面会白屏（同一个地址在浏览器标签页里正常）。用下面的按钮在右侧标签打开：',
+      'panel.shellHint': '桌面壳里内嵌的是插件自带的浏览页；要完整控制面用「右侧标签打开」',
       'panel.reload': '刷新',
       'panel.rightTab': '右侧标签打开',
       'panel.external': '外部浏览器',
@@ -583,7 +592,7 @@ window.__ModuleLoader__.load({
       'panel.start': 'Start console',
       'panel.starting': 'Starting…',
       'panel.openDetail': 'Open the plugin page',
-      'panel.shellHint': 'This page renders blank when framed inside the desktop shell (the same address is fine in a browser tab). Open it in a right-side tab with the button below:',
+      'panel.shellHint': 'Framed here is the plugin’s own browser page; use Open in a right-side tab for the full control plane',
       'panel.reload': 'Reload',
       'panel.rightTab': 'Open in a right-side tab',
       'panel.external': 'External browser',
@@ -3311,7 +3320,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'hs-page-head' },
           h('h2', { className: 'hs-page-title' }, t('panel.title')),
           h('span', { className: 'hs-page-sub' },
-            state === 'ready' ? url
+            state === 'ready' ? (shellPage ? t('panel.shellHint') : url)
               : state === 'absent' ? t('panel.absent')
                 : state === 'stopped' ? t('panel.stopped')
                   : state === 'failed' ? t('panel.noUrl')
@@ -3323,19 +3332,14 @@ window.__ModuleLoader__.load({
           ),
         ),
         state === 'ready'
-          ? (shellPage
-              ? h('div', { className: 'hs-empty' },
-                h('p', { className: 'hs-verdict' }, t('panel.shellHint')),
-                h('div', { className: 'hs-empty-actions' },
-                  // The same handler the header uses: a right-side Browser tab is a top-level navigation,
-                  // which is exactly what the shell needs.
-                  h('button', { type: 'button', className: 'hs-save', onClick: openRight }, t('panel.rightTab'))))
-              : h('iframe', {
-                className: 'hs-page-frame',
-                src: url,
-                title: t('panel.title'),
-                referrerPolicy: 'no-referrer',
-              }))
+          ? h('iframe', {
+            className: 'hs-page-frame',
+            // Inside the shell this is the Host's own page (same origin, allowed through the shell's
+            // frame gate); in a browser tab it stays the upstream control plane, which renders there.
+            src: shellPage ? SELF_CONSOLE : url,
+            title: t('panel.title'),
+            referrerPolicy: 'no-referrer',
+          })
           : h('div', { className: 'hs-empty' },
             h('p', { className: 'hs-verdict' },
               state === 'absent' ? t('panel.absentHint')

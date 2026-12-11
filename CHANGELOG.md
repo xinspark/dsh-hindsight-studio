@@ -2955,3 +2955,53 @@ window.webContents.on("will-frame-navigate", (event) => {
 
 排查时用 Edge 打开过控制台，它顺带证明了另一件事：记忆库里的内容是真的（7 个库、几百到几百条事实），
 所以 0.8.94 那次引擎升级没有动到数据。
+## 0.8.96 — 壳里也能看记忆了：插件自带一页
+
+0.8.95 只是「壳里不内嵌，给右侧标签」。这一版把缺的那半补上：**壳里内嵌插件自己的一页**。
+
+### 为什么这次能成
+
+外壳的 `will-frame-navigate` 只放行 `dsh-app://app/` 开头的子框架（外加 about:srcdoc / about:blank /
+blob:）。而外壳对自己的 scheme 是这么处理的：
+
+```js
+if (url.pathname === "/" || ... || url.pathname.startsWith("/assets/") || ...)
+    return serveWebDocument(request, webRoot, ...);
+const auth = runtime.auth;
+if (!runtime.backend.host || !auth) return new Response(null, { status: 503 });
+return forwardWebRequest(request, auth.url, auth.cookie, auth.token);   // 其余路径带鉴权转发给宿主
+```
+
+也就是说 `dsh-app://app/hindsight/…` 会带鉴权转发到本插件自己注册的路由。所以「别人家的页面」搬不进来，
+**「我们自己的页面」可以**。
+
+### 做了什么
+
+1. Host 新增 `GET /hindsight/console`：一个单文件、零外部资源、零构建的记忆浏览页（记忆库下拉 → 文档
+   列表 → 关键词检索）。数据一律走已有的 `/hindsight/daemon/*` 同源反代——那条反代本来就是为「daemon
+   不发 CORS 头」而写的。
+2. 面板按环境分流：桌面壳（`dsh-app:` / `window.desktopNext`）内嵌 `/hindsight/console`；浏览器标签页
+   仍内嵌上游控制面（那边没有闸门，界面也更全）。
+3. 页头在壳里改为一句说明「内嵌的是插件自带的浏览页；要完整控制面用右侧标签打开」，不再显示一个
+   与画面不符的 19077 地址。
+
+### 判据（每条都变异验证，下面是变异后的真实失败文本）
+
+| 变异 | 门禁报出的原文 |
+| --- | --- |
+| 壳里仍嵌上游控制台 | `the desktop shell framed "http://127.0.0.1:19077/dashboard", not the Host's own console page` |
+| 浏览器里也嵌自建页 | `a browser tab framed "/hindsight/console", not the upstream control plane` |
+| 页面用 `innerHTML` 写记忆文本 | `console page: the page must not assign innerHTML anywhere` |
+| 页面直接引用 daemon 的 http 源 | `console page: the page reads data through /hindsight/daemon` |
+
+最后两条是安全与同源的两条底线：记忆内容是任意文本，只能用 `textContent` 写；页面一旦引用外部源，
+在壳里的 `connect-src 'self'` 与闸门下都会变成半渲染，不如离线就断言掉。
+
+`check-client` 的端点白名单新增 `/hindsight/console`，并在注释里写明它是 **frame 地址**而不是请求。
+
+六门全绿（22 schema 叶子、6 个可写路径、24 个 Host 码、19 篇文档）。
+
+### 生效
+
+Host 与 Client 都改了：**重启实例**。
+
