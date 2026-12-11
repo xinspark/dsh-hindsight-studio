@@ -2903,11 +2903,32 @@ Host 与 Client 都改了：**Host 要重启实例**，`client.js` 刷新页面�
 
 结论：**文档拉到了，框架内的应用在 Electron 渲染进程里没画出画面**。
 
-### 没查到的那一条
+### 那条规则找到了：桌面壳禁止一切非同源子框架导航
 
-具体是 Chromium 的哪条规则在拦，我没能证明：实例日志里搜 `Refused to frame` / `Mixed Content` /
-`frame-ancestors` 都是 0 条——桌面壳不把渲染进程的 console 写进实例日志。要坐实得在桌面窗口按 F12
-看 Console 第一条红字。**这一条不影响修法**，但它是「未验证」，不能写成已确认。
+`resources/app.asar` 里桌面壳主进程的原话：
+
+```js
+window.webContents.on("will-frame-navigate", (event) => {
+  if (!event.isMainFrame && event.url !== "about:srcdoc" && event.url !== "about:blank"
+      && !event.url.startsWith("blob:")
+      && !event.url.startsWith(primary ? "dsh-app://app/" : "dsh-app://shell/index.html"))
+    event.preventDefault();
+});
+```
+
+子框架导航只要不是 `dsh-app://app/…`（外加 about:srcdoc / about:blank / blob: 三个例外）就被
+`preventDefault()`，而且发生在**发出请求之前**。所以：
+
+- 壳里**任何** `http://` / `https://` 页面都嵌不进来——不是这个控制台的问题，也不是引擎升级引入的；
+- 实测：在两个端口各起一个探针（19077 与 19333）、面板每 8 秒仍在向宿主探活的情况下，**两个探针都
+  收不到一条来自浏览器的请求**——这就是「拦在请求之前」的现场证据；
+- 先前那条「框架确实拉到了文档（DSH 进程与 19077 有 ESTABLISHED 连接）」的推断**是错的**：那条连接
+  是宿主自己的探活（服务端日志里 `ua=node`），不是框架。更正记在这里。
+
+由此，**「同源反代」这条路也不成立**：反代出来的地址仍是 `http://127.0.0.1:<port>/…`，不以
+`dsh-app://app/` 开头，一样被拦。壳里想内嵌只剩 `blob:` / `about:srcdoc` 两个洞，而一个 Next.js
+应用放进去就没有自己的 origin（资源、RSC、cookie 全废），不具备可行性。所以「不内嵌、给右侧标签打开」
+不是权宜之计，是壳里唯一正确的做法。
 
 ### 修法
 

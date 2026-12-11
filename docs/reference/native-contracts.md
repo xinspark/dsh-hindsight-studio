@@ -279,3 +279,49 @@ retry_count, next_retry_at, progress, document_id, filename, details, created_at
 
 对照组实测（`EFFECTIVE_OF` 九项）：两侧相同 → 0 项；只改 patch 的 `reasoningEffort` → 1 项
 （`model.reasoningEffort: page=low daemon=off`）；改回 → 0 项。
+
+## 15. 桌面壳禁止一切非同源子框架导航（实测，2026-12-12）
+
+**结论**：在桌面壳（DSH NEXT 2.0.25-next）里，`<iframe>` 指向 `http://` / `https://` 的地址**一定白屏**，
+而且请求根本不会发出去。这不是页面的问题，也不是哪个版本引入的回归。
+
+`resources/app.asar` 里主进程的原话：
+
+```js
+window.webContents.on("will-frame-navigate", (event) => {
+  if (!event.isMainFrame && event.url !== "about:srcdoc" && event.url !== "about:blank"
+      && !event.url.startsWith("blob:")
+      && !event.url.startsWith(primary ? "dsh-app://app/" : "dsh-app://shell/index.html"))
+    event.preventDefault();
+});
+```
+
+白名单只有四项：`dsh-app://app/…`（或 shell 的 `dsh-app://shell/index.html`）、`about:srcdoc`、
+`about:blank`、`blob:`。
+
+### 取证方法（可复跑）
+
+在两个端口各起一个会记请求的 HTTP 服务（19077 与 19333），把面板的 iframe 分别指向它们，看服务端日志：
+
+- 面板每 8 秒仍在向宿主探活（`GET /dashboard ua=node`，宿主自己的 `confirmedPort`），说明面板活着；
+- **两个探针都收不到任何一条来自浏览器的请求**（没有 `Mozilla` / `Electron` 的 UA 行）。
+
+「面板活着 + 请求为零」= 拦在发出请求之前，与上面那段 `preventDefault()` 吻合。
+
+### 由此得到的硬约束
+
+| 想法 | 是否可行 | 原因 |
+| --- | --- | --- |
+| `iframe` 嵌控制台（`http://127.0.0.1:19077/dashboard`） | ❌ | 白名单外 |
+| 同源反代后再嵌（`http://127.0.0.1:<dsh端口>/hindsight/console/…`） | ❌ | 仍不以 `dsh-app://app/` 开头 |
+| `srcdoc` / `blob:` 塞整页 | ⚠️ 技术上不被拦，但不可用 | 页面失去自己的 origin：相对资源、RSC 载荷、cookie 全废 |
+| 顶层导航（右侧 Browser 标签、外部浏览器） | ✅ | 不是子框架 |
+
+**所以插件不要试图在桌面壳里内嵌任何外部页面**；要展示就给顶层导航入口。判定当前是否在壳里：
+`location.protocol === 'dsh-app:'`（浏览器标签页是 `http://127.0.0.1:<port>`），辅以 `window.desktopNext`。
+
+### 一条要更正的旧推断
+
+本文件早前与 CHANGELOG 0.8.95 的初稿里写过「框架确实拉到了文档（DSH 进程与控制台端口存在
+ESTABLISHED 连接）」——**那是错的**：那条连接是宿主自己的探活（服务端日志里 UA 是 `node`），
+不是框架。判断「请求有没有发生」只能看服务端日志里的 UA，不能看连接是否存在。
