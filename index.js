@@ -112,6 +112,18 @@ export const Config = Object.assign(
 
 export const ROUTE_PREFIX = '/hindsight'
 
+/**
+ * The route descriptor for this plugin's `/hindsight` prefix.
+ *
+ * `auth: 'required'` is written out rather than left to the carrier's default. The default is
+ * `required` today, and a route whose only protection is somebody else's default is one refactor
+ * away from being open. `check-service` reads the field through this function, so removing it
+ * fails a gate instead of quietly widening the prefix.
+ */
+export function hindsightRoute(handler) {
+  return { kind: 'prefix', path: ROUTE_PREFIX, auth: 'required', handler }
+}
+
 /** The official memory plugin this console belongs to. */
 const OFFICIAL = '@vectorize-io/hindsight-coding-agents'
 const DEFAULT_API_PORT = 9077
@@ -3615,13 +3627,18 @@ async function proxyDaemon(req, res, apiPort, pathname, search) {
 /**
  * Whether a request came from this machine's own page.
  *
- * The `/api` prefix gets this from the connection layer: it checks `Host` against the `trustedHosts`
- * it was built with, uses `Sec-Fetch-Site` to catch a cross-site page, and requires a browser session.
- * A plugin route registered on `webServer.register` passes through none of that, so every endpoint on
- * this prefix — including `/apply`, `/credentials` and the `/daemon/*` proxy — was callable from any
- * page the machine happened to have open. These three checks restore the part that matters for a
- * loopback service: a request whose `Host` is somebody else's domain is either DNS rebinding or a
- * proxy, and a request the browser marks cross-site is a page that should not be talking to us.
+ * A second gate, not the first. Since DSH 0.2.3-alpha.1 the carrier refuses a plugin route it has not
+ * admitted: `WebRoute.auth` defaults to `required`, `webserver/authorize` answers, and a refusal
+ * leaves as `401 unauthorized` or `403 forbidden`
+ * (`@deepseek-ai/dsh-host-webserver/src/index.ts:123,780-793`; measured 2026-12-13 on kernel
+ * 0.2.3-alpha.4). `engines.dsh` starts at that release, so every supported host gates first.
+ *
+ * It stays because a gate is only as good as the composition that answers it: a profile whose
+ * `webserver/authorize` listener allows everything, or admits on a credential this page does not
+ * carry, would otherwise expose `/apply`, `/credentials` and the `/daemon/*` proxy to any page the
+ * machine has open. These three checks are the part a loopback service can reason about alone: a
+ * request whose `Host` is somebody else's domain is either DNS rebinding or a proxy, and a request
+ * the browser marks cross-site is a page that should not be talking to us.
  *
  * The session check the connection layer also does cannot be reproduced here, and deliberately so:
  * the memory console is opened from a panel that may have no Session at all.
@@ -3754,10 +3771,7 @@ export function apply(ctx, _config) {
     scoped.effect(
       () => {
         const trust = requestTrust(scoped)
-        const dispose = scoped.webServer.register({
-          kind: 'prefix',
-          path: ROUTE_PREFIX,
-          handler: async (req, res) => {
+        const dispose = scoped.webServer.register(hindsightRoute(async (req, res) => {
             if (!trust(req)) {
               sendJson(res, 403, { error: 'untrusted-request' })
               return
@@ -3997,8 +4011,7 @@ export function apply(ctx, _config) {
             }
 
             sendJson(res, 404, { error: 'not-found', path })
-          },
-        })
+        }))
         say('info', `${ROUTE_PREFIX} routes registered`)
         return dispose
       },

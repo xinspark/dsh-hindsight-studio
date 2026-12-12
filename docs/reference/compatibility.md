@@ -4,10 +4,10 @@
 
 | 项 | 值 |
 | --- | --- |
-| 桌面壳 | `dsh-desktop-next 2.0.23-next` |
-| Harness 内核 | `@deepseek-ai/dsh 0.2.2-rc.3` |
+| 桌面壳 | `dsh-desktop-next 2.0.26-next` |
+| Harness 内核 | `@deepseek-ai/dsh 0.2.3-alpha.4` |
 | 平台 | Windows x64 |
-| `engines.dsh` | `>=0.2.2-rc.1 <0.3.0-0` |
+| `engines.dsh` | `>=0.2.3-alpha.1 <0.3.0-0` |
 
 `dsh.verifiedAgainst` 只写**实际跑过门与实机验收**的版本。尚未完成一次装机验收时该字段缺席，
 而不是写一个预期值。
@@ -15,7 +15,9 @@
 ## `engines.dsh` 规则
 
 - 下界是首个包含本插件依赖的全部原生契约的版本（`plugins.row.config` 的 `form` 属性、
-  `WebRoute` 的 `kind`、`SubprocessSpawnSpec.argv`）；
+  `WebRoute` 的 `kind`、`SubprocessSpawnSpec.argv`）；0.9.0 起多一条硬理由：`WebRoute.auth`
+  自 0.2.3-alpha.1 才有（0.2.2-rc.3 没有这个字段），而插件的公开描述声明「路由由宿主把关」，
+  下界低于 0.2.3 会让那句声明变假——`check-manifest` 会拦；
 - 上界按**次版本**封顶（`<0.3.0-0`），不要绑到下一个补丁的预发布——补丁升级不应让插件失活；
 - 引擎不匹配时 Loader 会**静默跳过**该条目：插件列表里看得到包，但没有任何功能，也没有报错。
 

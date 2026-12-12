@@ -3215,3 +3215,59 @@ lease.attached = true;
   条目只在功能描述 / 仓库地址变化时更新；`git diff v0.8.93..HEAD -- package.json` 只有 `version` 一行，
   所以这一侧是**无需提交**，不是「没做」。
 
+
+## 0.9.0 — 路由交给宿主把关，下界抬到有这道门的版本
+
+### 起因
+
+条目被 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/22501) 合入时
+（`4155dc9`，2026-12-12），维护者在描述末尾加了一句公开提示：
+
+> Its HTTP routes have no DSH access check, so a web page open in your browser could call them.
+> 其 HTTP 路由未做 DSH 权限校验，浏览器中打开的任意网页都可能直接调用。
+
+他说的是两件事：路由没进宿主准入层，`engines.dsh` 没限定到 `>=0.2.3`。第二件是事实（我们确实声称支持
+0.2.2）；第一件要按版本分开看，下面是取证明细。
+
+### 取证（2026-12-13）
+
+| 断言 | 证据 |
+| --- | --- |
+| 宿主内核是 `0.2.3-alpha.4` | `getDshRuntimeVersion()` 读 `@deepseek-ai/dsh-app-boot/package.json` 的 version（`dsh-app-boot/lib/index.js:7982-7986`） |
+| 载体层默认就要求准入 | `WebRoute.auth` 注释「Defaults to required」，`authPolicy` 里 `auth ?? 'required'`（`dsh-host-webserver/src/index.ts:123,780-782`） |
+| 拒绝是载体层发出的 | `authorize()` → `webserver/authorize`，拒绝回 401 `unauthorized` / 403 `forbidden` 纯文本（:787-793、:635-639） |
+| 实测：普通程序 | `curl http://127.0.0.1:<port>/hindsight/status` → **401 unauthorized** |
+| 实测：跨站页面 | 带 `Origin: http://evil.example` + `Sec-Fetch-Site: cross-site` → **403 forbidden** |
+| 两次都没进我们的 handler | 我们自己的拒绝是 JSON `{"error":"untrusted-request"}`，实测回的是纯文本 |
+| 0.2.2 没有这道门 | 拉 npm tarball 逐个看 `dsh-host-webserver`：0.2.2-rc.3 **无** `WebAuthPolicy`；0.2.3-alpha.1 / -2 / -3 / -4 都有 |
+| 我们的版本范围其实匹配 0.2.3 | DSH 判定用 `semver.satisfies(v, range, { includePrerelease: true })`（`dsh-app-boot/lib/index.js:7987-7989`）；带该参数 `0.2.3-alpha.4` 满足 `>=0.2.2-rc.1 <0.3.0-0`，不带则不满足 |
+
+所以：在 0.2.3 上「任意网页都能调用」不成立（载体层先拒）；在 0.2.2 上成立一半——那代没有载体闸门，
+只有我们手写的 `requestTrust`（Host + Origin + 端口 + `Sec-Fetch-Site`）。
+
+### 改法
+
+| 之前 | 之后 |
+| --- | --- |
+| `engines.dsh: >=0.2.2-rc.1 <0.3.0-0` | `>=0.2.3-alpha.1 <0.3.0-0`——0.2.3-alpha.1 是首个带 `WebRoute.auth` 的版本，声明范围里的每台宿主都会先替我们拒一次 |
+| 路由描述靠载体默认值 | 新增 `hindsightRoute(handler)` 工厂，显式写 `auth: 'required'`（默认值是上游的，改默认值不该等于把开着的门打开）；`check-service` 读这个字段 |
+| `requestTrust` 的注释说「webServer 不过任何连接层检查」 | 改成「第二道门」：它留着是因为闸门只在有人回答时才有效——某个 profile 的 `webserver/authorize` 放行一切，或按本页不携带的凭据准入，`/apply`、`/credentials`、`/daemon/*` 就仍然敞开 |
+| `dsh.verifiedAgainst: 0.2.2-rc.3` | `0.2.3-alpha.4`（engines 是「支持范围」，verifiedAgainst 是「我们真跑过门的版本」） |
+
+### 门（都做过变异验证）
+
+| 新加的门 | 变异 | 结果 |
+| --- | --- | --- |
+| `check-service`：路由必须带 `auth: 'required'`、`kind/path/handler` 齐全 | 删掉 `auth` | 红 |
+| 同上 | 改成 `auth: 'anonymous'` | 红 |
+| `check-manifest`：`engines.dsh` 下界不得低于 0.2.3 | 改回 `>=0.2.2-rc.1` | 红 |
+
+### 生效
+
+Host 侧改动（`index.js`、`package.json`）：**重启实例**才生效；`client.js` 未动。
+
+### 代价
+
+还在 DSH 0.2.2 的宿主会被插件管理器的 requirements 挡下（`engines.dsh` 未满足即拒绝安装/激活），
+需要 `setVersionExemption` 豁免或升内核。两个本机实例都是 0.2.3-alpha.4，不受影响。
+

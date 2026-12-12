@@ -1,6 +1,6 @@
 # 原生契约（依赖的上游符号与证据）
 
-验证基线：桌面壳 `dsh-desktop-next 2.0.23-next`，Harness 内核 `@deepseek-ai/dsh 0.2.2-rc.3`（Windows x64）。
+验证基线：桌面壳 `dsh-desktop-next 2.0.26-next`，Harness 内核 `@deepseek-ai/dsh 0.2.3-alpha.4`（Windows x64）。
 下表每一项都是在本机读过实现或经 `cordis_inspect_query` 取到的，不是推测。
 
 ## 1. 插件页三槽位
@@ -64,11 +64,27 @@ ns: entry.options.id                   // 闸 3：namespace 用 patch 行的 id�
 
 ```ts
 register(route: WebRoute | WebResourceRoute): () => void
-interface WebRoute { kind: 'exact'|'prefix'; path: string; handler(req: IncomingMessage, res: ServerResponse): void | Promise<void> }
+interface WebRoute { kind: 'exact'|'prefix'; path: string; handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>; auth?: WebAuthenticationRule }
+type WebAuthenticationRule = 'anonymous' | 'required' | 'deny' | ((request: WebAuthRequest) => WebAuthPolicy)
 interface WebResourceRoute { kind: 'exact'|'prefix'; path: string; resource(request: Request, peer?: PeerScope): Promise<Response> }
 ```
 
 重复 `(kind, path)` 抛错；未匹配的请求走 fallback（SPA dist）。`getOrigin()` 给出本机客户端可达的根 URL。
+
+**`auth` 从 0.2.3-alpha.1 起才有，且默认 `required`**（2026-12-13 取证）：
+
+- 源码：`WebRoute.auth` 注释「Defaults to required」，`authPolicy` 里 `auth ?? 'required'`，
+  `authorize()` 先过 `webserver/authorize`（Connection 回答，内部即 `connection.admit`），
+  拒绝时回 **401 `unauthorized`** / **403 `forbidden`** / 503 `authentication unavailable`
+  （`@deepseek-ai/dsh-host-webserver/src/index.ts:123,780-793,635-639`）；
+- 实测（内核 0.2.3-alpha.4，本插件路由）：无头 `curl` → 401；带 `Origin: http://evil.example`
+  与 `Sec-Fetch-Site: cross-site` → 403。两者都是承载层的纯文本，处理函数未被执行；
+- 版本边界（拉 npm 上各版 tarball 逐个看）：`dsh-host-webserver` 0.2.3-alpha.1 / -2 / -3 / -4
+  都有 `WebAuthPolicy`，**0.2.2-rc.3 完全没有这个字段**。所以「路由由宿主把关」这句话只在
+  0.2.3+ 成立，`engines.dsh` 的下界必须≥0.2.3（`check-manifest` 已把这条写成门）。
+
+插件自己再声明一次 `auth: 'required'` 仍然值得：默认值是上游的，改动默认值不该等于把别人
+开着的门打开。
 
 ## 4. 子进程
 

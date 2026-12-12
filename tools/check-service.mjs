@@ -110,6 +110,19 @@ fs.writeFileSync(
 )
 
 const mod = await import('../index.js')
+
+// 0 — the route declares its admission policy instead of inheriting the carrier's default.
+// The default is `required` today; a route that leans on it is one upstream refactor away from
+// being open, and the description on the market entry says these routes are gated.
+try {
+  const route = mod.hindsightRoute(() => {})
+  assert.equal(route.kind, 'prefix', 'route.kind')
+  assert.equal(route.path, mod.ROUTE_PREFIX, 'route.path')
+  assert.equal(route.auth, 'required', 'route.auth')
+  assert.equal(typeof route.handler, 'function', 'route.handler')
+} catch (error) {
+  fail(`route descriptor: ${error.message}`)
+}
 const readEnv = () => fs.readFileSync(ENV_FILE, 'utf8')
 
 // 1 — the patch reader stops at its own row and keeps the four-level shape.

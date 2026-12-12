@@ -53,6 +53,16 @@ else {
   if (upper === null) fail(`package.json: engines.dsh "${engine}" does not cap at a minor version`)
   else if (upper[3] !== '0' || upper[2] === '0') fail(`package.json: engines.dsh "${engine}" must end in .0-0 with a non-zero minor`)
   if (!/^>=/.test(engine)) fail(`package.json: engines.dsh "${engine}" needs a lower bound`)
+  // The lower bound carries a claim about the host, not just about compatibility: a plugin route is
+  // gated only from the release that has `WebRoute.auth`. Measured 2026-12-13 by pulling the
+  // published packages: `@deepseek-ai/dsh-host-webserver` 0.2.3-alpha.1 through alpha.4 all ship
+  // `WebAuthPolicy`, and 0.2.2-rc.3 has no such field at all. A floor below 0.2.3 would make the
+  // plugin's own description — and the market entry written from it — false, so this is a gate.
+  const lower = /^>=\s*(\d+)\.(\d+)\.(\d+)/.exec(engine)
+  if (lower === null) fail(`package.json: engines.dsh "${engine}" needs a comparable lower bound`)
+  else if (Number(lower[1]) === 0 && (Number(lower[2]) < 2 || (Number(lower[2]) === 2 && Number(lower[3]) < 3))) {
+    fail(`package.json: engines.dsh "${engine}" admits a host with no route admission; the floor is 0.2.3-alpha.1`)
+  }
 }
 for (const inject of pkg.dsh?.client?.inject ?? []) {
   if (!inject.startsWith('@deepseek-ai/')) fail(`package.json: dsh.client.inject entry ${inject} is not a Harness package`)
