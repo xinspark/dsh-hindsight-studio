@@ -10,7 +10,7 @@
 
 | 改动 | 必须先跑 |
 | --- | --- |
-| `package.json` / `cordis.patch.yml` / `locale/` | `node tools/check-manifest.mjs` |
+| `package.json`（含 `engines.dsh`）/ `cordis.patch.yml` / `locale/` | `node tools/check-manifest.mjs` |
 | `client.js` | `node tools/check-client.mjs` |
 | 任何 `.md` | `node tools/check-docs.mjs` |
 

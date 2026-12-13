@@ -3271,3 +3271,48 @@ Host 侧改动（`index.js`、`package.json`）：**重启实例**才生效；`c
 还在 DSH 0.2.2 的宿主会被插件管理器的 requirements 挡下（`engines.dsh` 未满足即拒绝安装/激活），
 需要 `setVersionExemption` 豁免或升内核。两个本机实例都是 0.2.3-alpha.4，不受影响。
 
+
+## 0.9.1 — 宿主升到 0.3.0-rc.1：上界把插件自己挡在门外
+
+### 起因
+
+本机实例更新后（桌面壳 `2.0.26-next` → `2.0.27-next`，内核 `0.2.3-alpha.4` → `0.3.0-rc.1`），
+插件在启动时被整包跳过：插件列表里看得到包，但没有任何功能，也没有报错。
+
+### 取证（2026-12-13，`.dsh-inst-xcmmisop`）
+
+| 断言 | 证据 |
+| --- | --- |
+| 宿主确实拒绝了 | `logs/desktop-next-2026-12-13.3.jsonl` 10:20:25.731Z：`bundle.skipped` … `Plugin dsh-hindsight-studio@0.9.0 is incompatible with dsh 0.3.0-rc.1: requirements {"engines.dsh":">=0.2.3-alpha.1 <0.3.0-0"}` |
+| 判定在哪一行 | `dsh-app-boot/lib/index.js:7988` `semver.satisfies(version, range, { includePrerelease: true })`，拒绝文案在 `:8046` |
+| 为什么 `0.3.0-rc.1` 落选 | `0.3.0-rc.1 > 0.3.0-0`（数字标识符恒小于字母标识符），旧上界 `<0.3.0-0` 必然排除它 |
+| 副作用 | 行没插进来，`patch: entry "hindsight-studio" not found` 反复刷；配置页随之消失 |
+| 不是代码坏了 | 逐个核对依赖的原生面，全部未变：`webServer.register` + `route.auth` 默认 `required`（`dsh-host-webserver/lib/index.js:378,653-655`）、`pluginManager` 服务名、`dsh.bundle.patch`（`dsh-app-boot:9096`）、`dsh.client` 三字段校验（`dsh-client-modules/lib/index.js:153-163`）、槽位声明（`plugins.row.config` keyed / `plugins.detail.section` list）、`__ModuleLoader__` 模块表、`dshDesktop.browser.acquire(workspace)`/`release(lease)` 与一次性租约（`app.asar/lib/preload-app.cjs`、`lib/browser-guests-Bo8oFON1.js:108,114,118`） |
+| 六道门为什么没拦住 | 门读的是文件，没有一道读宿主；`engines.dsh` 恰恰是一条关于宿主的声明 |
+
+### 改法
+
+| 之前 | 之后 |
+| --- | --- |
+| `engines.dsh: >=0.2.3-alpha.1 <0.3.0-0` | `>=0.2.3-alpha.1 <0.4.0-0`——保留 0.2.x 的既有支持，接纳 0.3.x 及其预发布 |
+| `dsh.verifiedAgainst: 0.2.3-alpha.4` | `0.3.0-rc.1`（engines 是支持范围，verifiedAgainst 是实机跑过的版本） |
+| 没有任何门读宿主 | `check-manifest` 第 7 项：找得到安装就从未打包的 asar 头里读 `desktop-runtime.json` 的 `release.dshVersion`，用与宿主同规则的区间判定核对 `engines.dsh`；`verifiedAgainst` 必须落在同一区间内；找不到安装（CI、裸检出）打印一行跳过，不判红 |
+
+### 门（都做过变异验证）
+
+| 新加的判据 | 变异 | 结果 |
+| --- | --- | --- |
+| `check-manifest` 第 7 项：`engines.dsh` 必须接纳本机内核 | 上界退回 `<0.3.0-0` | 红（2 条：内核不被接纳 + `verifiedAgainst` 出界） |
+| 同上 | `verifiedAgainst` 改成 `0.4.0-rc.1` | 红 |
+| 同上 | 删掉 `verifiedAgainst` | 红 |
+| 同上 | 区间写成不可判的形状 | 红 |
+| 同上 | 搜索路径全部指向不存在的目录 | 绿 + 一行跳过（不误报） |
+
+### 生效
+
+`index.js` / `client.js` 都未改；变的是 `package.json` 里的声明，**重启实例**才会被重新判定。
+
+### 代价
+
+还在 0.3.0 之前、且不满足 `>=0.2.3-alpha.1` 的宿主照旧被拒；`0.4.0` 之后的宿主需要下一次重审上界——
+这一次由第 7 项当场报红，不再靠人记。

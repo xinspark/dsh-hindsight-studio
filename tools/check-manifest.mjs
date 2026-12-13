@@ -2,7 +2,8 @@
 // ============================================================================
 // Manifest gate — the package declares what the Harness reads, and only that.
 // ----------------------------------------------------------------------------
-// Checks (no installed DSH required):
+// Checks (no installed DSH required; when one is discoverable, check 7 also holds
+// `engines.dsh` to the kernel it actually runs):
 //   1. package.json: name, semver, exports the Client half / locales / icon,
 //      `files` covers every runtime artifact, `dsh.bundle.patch` exists,
 //      `dsh.client.platform` is `web`, `engines.dsh` caps at the minor version;
@@ -11,7 +12,9 @@
 //   3. the eight locales carry the same `meta.*` key set with non-empty text;
 //   4. the icon is a valid SVG within the size limit and free of script/style/
 //      image/text/animation elements;
-//   5. the Host half imports no package (a `link:` install must not go inactive).
+//   5. the Host half imports no package (a `link:` install must not go inactive);
+//   6. the Client half registers its two slots and builds the row key the Host reads;
+//   7. `engines.dsh` admits the running kernel, and `verifiedAgainst` sits inside it.
 //
 // Usage: node tools/check-manifest.mjs   (included in `npm run check`)
 // ============================================================================
@@ -24,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const errors = []
+const notes = []
 const fail = (message) => errors.push(message)
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')
 const exists = (rel) => fs.existsSync(path.join(ROOT, rel))
@@ -223,9 +227,130 @@ for (const name of new Set(requiredHarness)) {
 }
 if (!client.includes('--dsw-alias-')) fail('client.js: no theme token used, styles are not host-themed')
 
+// 7 — the declared range must admit the kernel this machine actually runs.
+// 0.9.0 shipped `>=0.2.3-alpha.1 <0.3.0-0`; the desktop shell then moved to kernel 0.3.0-rc.1 and the
+// Host skipped the whole bundle at startup (`bundle.skipped` … `incompatible-version`) while every gate
+// stayed green. The range is a claim about the host, and no gate read the host — so this one does, when
+// an installation is discoverable. Absent installation (CI, a bare checkout) is a *notice*, never a red:
+// a gate that fails on a missing input is a gate people switch off.
+const versionOf = (value) => {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(value).trim())
+  if (match === null) return null
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    pre: match[4] === undefined ? [] : match[4].split('.'),
+  }
+}
+// SemVer 11.4 precedence: a prerelease sorts below its release, numeric identifiers compare as numbers,
+// alphanumeric ones bytewise, and a shorter identifier list sorts first.
+const compareVersions = (left, right) => {
+  for (let i = 0; i < 3; i += 1) if (left.core[i] !== right.core[i]) return left.core[i] < right.core[i] ? -1 : 1
+  if (left.pre.length === 0 || right.pre.length === 0) {
+    return left.pre.length === right.pre.length ? 0 : left.pre.length === 0 ? 1 : -1
+  }
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i += 1) {
+    const a = left.pre[i]
+    const b = right.pre[i]
+    if (a === undefined) return -1
+    if (b === undefined) return 1
+    if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+      if (Number(a) !== Number(b)) return Number(a) < Number(b) ? -1 : 1
+      continue
+    }
+    if (a === b) continue
+    if (/^\d+$/.test(a)) return -1
+    if (/^\d+$/.test(b)) return 1
+    return a < b ? -1 : 1
+  }
+  return 0
+}
+// `includePrerelease` is exactly why the plain comparison is the whole rule: the Host calls
+// `semver.satisfies(version, range, { includePrerelease: true })`, so a prerelease endpoint admits
+// prerelease candidates instead of only its own tuple. A range shaped differently returns null —
+// "cannot judge", never "passes".
+const admits = (range, version) => {
+  const lower = /^>=\s*(\S+)/.exec(String(range))
+  const upper = /<\s*(\S+)/.exec(String(range))
+  if (lower === null || upper === null) return null
+  const parsed = versionOf(version)
+  const low = versionOf(lower[1])
+  const high = versionOf(upper[1])
+  if (parsed === null || low === null || high === null) return null
+  return compareVersions(parsed, low) >= 0 && compareVersions(parsed, high) < 0
+}
+// A packed `desktop-runtime.json` can be read without Electron's patched `fs` straight from the asar
+// header: [8-byte size pickle][header pickle: payload size, string length, JSON index]. File data
+// begins at 8 + header pickle size, and each entry's offset is relative to that base.
+const readPacked = (asarPath, inner) => {
+  const fd = fs.openSync(asarPath, 'r')
+  try {
+    const head = Buffer.alloc(8)
+    if (fs.readSync(fd, head, 0, 8, 0) < 8) return null
+    const headerPickleSize = head.readUInt32LE(4)
+    const header = Buffer.alloc(headerPickleSize)
+    if (fs.readSync(fd, header, 0, headerPickleSize, 8) !== headerPickleSize) return null
+    const jsonLength = header.readUInt32LE(4)
+    const index = JSON.parse(header.subarray(8, 8 + jsonLength).toString('utf8'))
+    let node = index
+    for (const segment of inner.split('/')) {
+      if (node?.files === undefined || node.files[segment] === undefined) return null
+      node = node.files[segment]
+    }
+    if (node.unpacked === true || typeof node.offset !== 'string') return null
+    const data = Buffer.alloc(Number(node.size))
+    const from = 8 + headerPickleSize + Number(node.offset)
+    if (data.length === 0 || fs.readSync(fd, data, 0, data.length, from) !== data.length) return null
+    return data.toString('utf8')
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+const asarFrom = (candidate) => {
+  if (typeof candidate !== 'string' || candidate.trim() === '') return null
+  const base = path.basename(candidate)
+  if (base === 'app.asar') return candidate
+  if (base === 'resources') return path.join(candidate, 'app.asar')
+  return path.join(candidate, 'resources', 'app.asar')
+}
+const installedKernel = () => {
+  const localAppData = process.env.LOCALAPPDATA
+  const programFiles = process.env.ProgramFiles
+  const candidates = [
+    asarFrom(process.env.DSH_INSTALL_DIR),
+    asarFrom(process.env.DSH_APP_DIR),
+    asarFrom(localAppData === undefined ? undefined : path.join(localAppData, 'Programs', 'DSH NEXT')),
+    asarFrom(programFiles === undefined ? undefined : path.join(programFiles, 'DSH NEXT')),
+  ].filter((candidate) => candidate !== null && fs.existsSync(candidate))
+  for (const asar of candidates) {
+    try {
+      const runtime = JSON.parse(readPacked(asar, 'desktop-runtime.json'))
+      const version = runtime?.release?.dshVersion ?? runtime?.dshVersion
+      if (typeof version === 'string' && versionOf(version) !== null) return { asar, version }
+    } catch {
+      // A truncated or unreadable archive says nothing about our manifest: try the next candidate.
+    }
+  }
+  return null
+}
+const installed = installedKernel()
+if (installed === null) {
+  notes.push('host kernel not checked: no DSH installation found (set DSH_INSTALL_DIR to enable check 7)')
+} else {
+  const verdict = admits(engine, installed.version)
+  if (verdict === null) {
+    fail(`package.json: engines.dsh "${engine}" cannot be judged against kernel ${installed.version}; the range must read ">=<lower> <upper>"`)
+  } else if (verdict === false) {
+    fail(`package.json: engines.dsh "${engine}" does not admit the installed kernel ${installed.version} (${installed.asar}) — the Host skips the whole bundle; widen the cap, or record the proven break in docs/reference/compatibility.md`)
+  }
+  const verified = pkg.dsh?.verifiedAgainst
+  if (typeof verified !== 'string' || versionOf(verified) === null) fail('package.json: dsh.verifiedAgainst is missing or not a version')
+  else if (admits(engine, verified) === false) fail(`package.json: dsh.verifiedAgainst "${verified}" is outside engines.dsh "${engine}"`)
+}
+
 if (errors.length > 0) {
   console.error(`check-manifest: ${errors.length} problem(s)`)
   for (const error of errors) console.error('  ' + error)
   process.exit(1)
 }
-console.log(`check-manifest: manifest, patch, locales, icon, Host and Client halves all valid${parseSkipped ? ' (syntax parse skipped: node --check needs 22+)' : ''}`)
+console.log(`check-manifest: manifest, patch, locales, icon, Host and Client halves all valid${parseSkipped ? ' (syntax parse skipped: node --check needs 22+)' : ''}${installed === null ? '' : `; kernel ${installed.version} admitted`}`)
+for (const note of notes) console.log(`check-manifest: ${note}`)

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 包没装进 profile | `<profile>/node_modules/dsh-hindsight-studio` 不存在 | 用插件管理器的安装通道装本地目录 |
 | 装了但没挂载 | `<profile>/package.json` 的 `dsh.profile.bundles` 不含 `dsh-hindsight-studio` | 让插件管理器挂载；**不要**手写这个数组 |
-| `engines.dsh` 不满足 | 内核版本低于 `0.2.3-alpha.1` 或达到 `0.3.0-0` | 升级内核或放宽 `engines` 后再验 |
+| `engines.dsh` 不满足 | 启动日志里出现 `bundle.skipped` + `incompatible-version`，并写明内核版本与声明的范围；内核低于 `0.2.3-alpha.1` 或达到 `0.4.0-0` | 升级内核，或放宽 `engines.dsh` 上界并在 [版本兼容](../reference/compatibility.md) 记一笔；改完先跑 `npm run check`（`check-manifest` 第 7 项会用本机内核核对这条声明） |
 
 ## 行标题点不开、没有配置页
 

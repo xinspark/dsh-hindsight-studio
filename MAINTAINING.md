@@ -104,7 +104,7 @@ npm 的 trusted publisher 配置入口挂在**包自己的设置页**（`npmjs.c
 
 ## 7. 当前状态（事实）
 
-- 0.9.0 **已合并、待发布**：GitHub `xinspark/dsh-hindsight-studio` 打 tag，npm 同名包由 tag 触发的
+- 0.9.1 **已合并、待发布**（宿主内核升级后的兼容修复）：GitHub `xinspark/dsh-hindsight-studio` 打 tag，npm 同名包由 tag 触发的
   `publish` 工作流经 OIDC 可信发布（`_npmUser` 为 `GitHub Actions`，带 SLSA v1 provenance，
   不存任何 npm token）；发一条新版本的路是：改代码 → 抬版本 → commit → 打 tag → 推送；
 - 首发是怎么跨过「npm 不给不存在的包配可信发布」这道门槛的、以及三条实测约束，写在
@@ -143,4 +143,3 @@ Start-Process $exe -ArgumentList @('--e2e-stop','inst-<id>','--force') -Wait -Wi
 Start-Process $exe -ArgumentList @('--e2e-launch','inst-<id>') -Wait -WindowStyle Hidden
 # 结果写在 <launcher data>\cache\last-cli.json：phase=running / hostPid / running[]
 ```
-

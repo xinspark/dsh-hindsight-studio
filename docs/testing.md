@@ -4,7 +4,7 @@
 
 ```bash
 npm run check                     # 六套一起跑
-node tools/check-manifest.mjs     # 清单、patch、locale 键集、模块形态
+node tools/check-manifest.mjs     # 清单、patch、locale 键集、模块形态、宿主内核对账（本机装有 DSH 时）
 node tools/check-client.mjs       # 客户端半边渲染冒烟（把 client.js 当模块求值）
 node tools/check-service.mjs      # Host 配置逻辑：patch 读取 / apply 往返 / drift / 七行前置
 node tools/check-consistency.mjs  # 跨文件：schema ↔ patch 出厂值 ↔ 三张路径表 ↔ Host 码 ↔ 文案
@@ -12,7 +12,9 @@ node tools/check-row-writer.mjs   # 行写入器真往返（临时 profile 里�
 node tools/check-docs.mjs         # 公开文档与私有入口 README 的相对链接与锚点
 ```
 
-六套门都不需要装好的 DSH，也不需要 Hindsight：`check-service` 在临时 `USERPROFILE` 沙箱里跑，
+六套门都不要求装好的 DSH，也不需要 Hindsight：`check-manifest` 只在本机找得到 DSH 安装时
+（`DSH_INSTALL_DIR`，或 `%LOCALAPPDATA%\Programs\DSH NEXT`）顺手核对 `engines.dsh` 是否接纳它正在跑的内核，
+找不到就打印一行跳过、不判红（所以 CI 上这条不生效也不误红）；`check-service` 在临时 `USERPROFILE` 沙箱里跑，
 `check-row-writer` 在临时 profile 目录里写后再读回，两者都不碰网络、不起子进程。
 CI（`.github/workflows/ci.yml`）跑的就是 `npm run check` 这一个入口（ubuntu / windows × node 18 / 22），
 所以六套门都在矩阵里，门列表也不用抄第二份。

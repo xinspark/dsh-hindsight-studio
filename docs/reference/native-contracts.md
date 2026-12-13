@@ -1,6 +1,9 @@
 # 原生契约（依赖的上游符号与证据）
 
-验证基线：桌面壳 `dsh-desktop-next 2.0.26-next`，Harness 内核 `@deepseek-ai/dsh 0.2.3-alpha.4`（Windows x64）。
+验证基线：桌面壳 `dsh-desktop-next 2.0.27-next`，Harness 内核 `@deepseek-ai/dsh 0.3.0-rc.1`（Windows x64）。
+0.9.1 复验了这张表里的每一项在 0.3.0-rc.1 上仍然成立（槽位声明、`WebRoute.auth` 默认 `required`、
+`pluginManager` 服务名、`dsh.bundle.patch`、`dsh.client` 三字段校验、`__ModuleLoader__` 模块表、
+`window.dshDesktop.browser` 的 `acquire(workspace)` / `release(lease)` 与一次性租约）。
 下表每一项都是在本机读过实现或经 `cordis_inspect_query` 取到的，不是推测。
 
 ## 1. 插件页三槽位
