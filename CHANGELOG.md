@@ -3316,3 +3316,50 @@ Host 侧改动（`index.js`、`package.json`）：**重启实例**才生效；`c
 
 还在 0.3.0 之前、且不满足 `>=0.2.3-alpha.1` 的宿主照旧被拒；`0.4.0` 之后的宿主需要下一次重审上界——
 这一次由第 7 项当场报红，不再靠人记。
+
+## 0.9.2 — 宿主升到 0.4.0-rc.2：上界再放宽一次
+
+### 起因
+
+实例更新后（桌面壳 `2.0.29-next` → `2.0.32-next`，内核 `0.3.0-rc.3` → `0.4.0-rc.2`），0.9.1 的
+`engines.dsh: >=0.2.3-alpha.1 <0.4.0-0` 把 `0.4.0-rc.2` 判在门外：启动日志 `bundle.skipped`，
+插件整包跳过，`patch: entry "hindsight-studio" not found` 随之出现。
+
+这次 0.9.1 加的 `check-manifest` 第 7 项（宿主内核对账）在改任何代码之前就当场报红，
+`maintainer_compat` 也给出 `incompatible`。
+
+### 取证（2027-01-01，`.dsh-inst-xcmmisop`）
+
+| 断言 | 证据 |
+| --- | --- |
+| 宿主确实拒绝了 | `logs/desktop-next-2027-01-01.0.jsonl` 08:44:40Z：`bundle.skipped` … `Plugin dsh-hindsight-studio@0.9.1 is incompatible with dsh 0.4.0-rc.2: requirements {"engines.dsh":">=0.2.3-alpha.1 <0.4.0-0"}` |
+| 为什么落选 | `0.4.0-rc.2 > 0.4.0-0`（数字标识符恒小于字母标识符），旧上界 `<0.4.0-0` 排除它 |
+| 不是代码坏了 | 在 0.4.0-rc.2 的 `app.asar` 上逐项核对 44 处原生面，全部成立：`webServer.register` + `authPolicy` 默认 `required` + HTTP `authorize(request, responder.auth)`（`dsh-host-webserver/lib/index.js:495,579-586`）；`pluginManager` 服务名；`dsh.bundle.patch` 与 `semver.satisfies(..., { includePrerelease: true })`；`dsh.client` 三字段校验、`__ModuleLoader__`；`rowConfigKey` `<包名>#<行 id>`；槽位 `plugins.row.config`（keyed）/ `plugins.detail.section` / `sidebar.panellist`；`locale.register/bind`；primitives `Switch`；`dshDesktop.browser.acquire(workspace)` / `release(lease)` 与一次性租约（`lib/browser-guests-BUlJOJTr.js:69`）；`dsh-settings` 的 `volatile` |
+| 运行中客户端 | `cordis_inspect` 客户端 `Slots`：`plugins.row.config` available，`kind: keyed`，ownerProps 仍为 `view` / `form` |
+| 可选服务 | `pluginNavigation`、`layout` 仍在客户端包里 |
+
+### 改法
+
+| 之前 | 之后 |
+| --- | --- |
+| `engines.dsh: >=0.2.3-alpha.1 <0.4.0-0` | `>=0.2.3-alpha.1 <0.5.0-0`——保留 0.2.x 的既有支持，接纳 0.4.x 及其预发布 |
+| `dsh.verifiedAgainst: 0.3.0-rc.1` | `0.4.0-rc.2` |
+| — | `index.js` / `client.js` 未改；`check-manifest` 第 7 项与其余门禁未改 |
+
+### 门（变异验证）
+
+| 变异 | 结果 |
+| --- | --- |
+| 上界退回 `<0.4.0-0` | 红（2 条：内核不被接纳 + `verifiedAgainst` 出界） |
+| `verifiedAgainst` 改成 `0.5.0-rc.1` | 红 |
+| 删掉 `verifiedAgainst` | 红 |
+| 区间写成不可判的形状 | 红 |
+| 搜索路径全部指向不存在的目录 | 绿 + 一行跳过（不误报） |
+
+### 生效
+
+变的是 `package.json` 里的声明，**重启实例**才会被重新判定。
+
+### 代价
+
+`0.5.0` 之后的宿主需要下一次重审上界——由 `check-manifest` 第 7 项当场报红，不再靠人记。
